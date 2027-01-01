@@ -389,16 +389,19 @@ fn many_links_in_one_line_look_only_at_what_stands_between_them() {
 
 #[test]
 fn many_removed_elements_in_one_line_are_passed_once() {
-    // One walk over the body looks for the words beside what N7 removes with
-    // its content (`kinds.rs`, `part_words`). A look for a word from each such
-    // element would pass the others each time, most of all where the line has no
-    // second word.
-    let removed = "<b><button><br></button><math></math></b>";
-    for (word, space) in [("b", " "), ("", "")] {
-        assert_linear(
-            |pieces| format!("<p>a{}{word}</p>", removed.repeat(pieces)),
-            |raw, _| assert_eq!(whole(raw).html, format!("<p>a{space}{word}</p>")),
-        );
+    // One walk over the body looks for the words beside what goes from it
+    // (`kinds.rs`, `part_words`). A look for a word from each such element would
+    // pass the others each time, most of all where the line has no second word.
+    for removed in [
+        "<b><button><br></button><math></math></b>",
+        "<b><img><input><iframe></iframe><meter></meter></b>",
+    ] {
+        for (word, space) in [("b", " "), ("", "")] {
+            assert_linear(
+                |pieces| format!("<p>a{}{word}</p>", removed.repeat(pieces)),
+                |raw, _| assert_eq!(whole(raw).html, format!("<p>a{space}{word}</p>")),
+            );
+        }
     }
     // Each one with a block in it is parsed by itself once, to see whether it
     // ends the line. A parse of the line for each of them would read the others

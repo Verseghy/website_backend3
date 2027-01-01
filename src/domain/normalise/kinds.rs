@@ -12,13 +12,13 @@
 //!   the search text sets apart ([`BLOCK_ELEMENTS`]): a browser shows their
 //!   text on lines of its own. N7 unwraps them.
 //! - **What N7 removes with its content** ([`Kind::Unseen`]): comments, SVG
-//!   and `MathML`, and the elements of the sanitiser's two lists. The rules
-//!   never look inside one, and it neither joins nor parts the text around
-//!   it: where a reader saw a gap there, [`part_words`] has put a space in
-//!   front of it before (below). An `img` and an `iframe` count as unseen
-//!   too: by the time these rules run, N5b has put every one that N7 keeps
-//!   into a paragraph of its own (`image_layout.rs`), so any other is one that
-//!   N7 removes.
+//!   and `MathML`, and the elements of the sanitiser's two lists. An `img` and
+//!   an `iframe` count as unseen too: by the time these rules run, N5b has put
+//!   every one that N7 keeps into a paragraph of its own (`image_layout.rs`),
+//!   so any other is one that N7 removes. The rules never look inside an unseen
+//!   node, and it neither joins nor parts the text around it: where a reader saw
+//!   something there, [`part_words`] has put a space in front of it before
+//!   (below).
 //! - **Every other element outside content-v1** is inline, as it is in a
 //!   browser: `font`, `code`, `o:p`. N7 unwraps it.
 //!
@@ -32,35 +32,48 @@
 //! asks the same question of the words beside it ([`word_beside`];
 //! `embeds.rs`, "The words beside a link").
 //!
-//! **An element that N7 removes with its content** may be all that parts two
-//! words: `alma<button><br></button>körte`. [`part_words`] puts a space where
-//! nothing else on the line would part them (ADR 0148, point 3). The search
+//! **What goes from between two words** may be all that parted them:
+//! `alma<button><br></button>körte`, `alma<img src="…">körte`. [`part_words`]
+//! puts a space where nothing else on the line would part them (ADR 0148, point
+//! 3). It does so for all that the import takes away: what N7 removes, a control
+//! that N7 unwraps, and the image of at most 1×1 px that N4 removes. The search
 //! text of the legacy body and what a browser shows decide. The first row that
 //! fits counts, and what an element holds counts at any depth:
 //!
 //! | The element | The space |
 //! |---|---|
-//! | one that no browser shows ([`DROPPED_CONTENT`]: a `script`, a `template`), and a comment | none, whatever it holds |
+//! | one that no browser shows ([`DROPPED_CONTENT`] but for the `iframe`: a `script`, a `template`), a comment, and an `input` of the type `hidden` | none, whatever it holds |
 //! | one that holds white space, a `br` or a block | yes |
 //! | one that holds a text, which goes with it | yes, but for a mark (below): the two words never stood side by side |
-//! | one that is or holds a control or a picture ([`SHOWN_BOXES`]: a `button`, an `svg`) | yes, but for a mark: a browser shows a box there (awaiting the maintainer) |
+//! | one that is or holds a control or a picture ([`SHOWN_BOXES`]: a `button`, an `svg`, an `img`, an `input`) | yes, but for a mark: a browser shows a box there (research: DECISIONS R96 (D455)) |
 //! | any other (an empty `math`, `xml` or `list`) | none: a browser shows nothing |
+//!
+//! What stands in an element of the first row, or in an `iframe`, counts for
+//! nothing in the other rows.
 //!
 //! The first two rows and the last give the words that the search text has of
 //! the legacy body, and V5 (c) asks for them. At an empty control the search
 //! text has one word, because it reads the control as a part of the line. So
 //! nothing asks for a space there in front of a mark that closes a word, or
 //! behind one that opens a word, where it would only spoil the text:
-//! `alma<button></button>.` becomes `alma.` ([`takes_a_space`]). An `img` or an
-//! `iframe` that N7 removes parts nothing here, nor does an `input`, which N7
-//! unwraps: V5 (c) reads the words around them as one (data-migration.md §7.4,
-//! "The words around a removed element", and §10).
+//! `alma<button></button>.` becomes `alma.` ([`takes_a_space`]).
+//!
+//! An `input` holds nothing, so N7's unwrapping leaves nothing of it. A
+//! `progress` or a `meter` may hold a text for browsers that do not know it,
+//! which N7 leaves in the line. The box parted that text from the words on both
+//! sides of the element, so the place behind it counts too. An `img` or an
+//! `iframe` that N7 *keeps* never stands in a line of words here (above), so it
+//! gets no space, also where N5b moved it out of the line (data-migration.md
+//! §7.4, "The words around a removed element").
 //!
 //! It runs once N4 and N5b's image and embed rules have given every medium its
 //! place, because a paragraph that they split there needs no space, and before
 //! N5b's structure rules, which give the space its marks. The space stands in
 //! front of the elements that hold nothing else before the next word, so that
-//! no mark or link is left around it alone.
+//! no mark or link is left around it alone. N4's image is gone from the tree by
+//! then, with the marks and blocks that it left empty. So N4 only notes which
+//! text stood behind it and what a reader saw there ([`texts_behind`]), and
+//! [`part_words`] decides when it comes to that text.
 //!
 //! **A line that ends there anyway.** The structure rules put the loose text
 //! `alma<xml><p></p></xml>körte` into one paragraph. When N7 parses that, the
@@ -72,13 +85,14 @@
 //! the first such element of a block does: what follows it is outside that
 //! block by then, and a space there still parts two words.
 //!
-//! **Cost.** One walk writes the spaces. Where it wrote any, one more reads each
+//! **Cost.** One walk writes the spaces, and one more before it notes the texts
+//! where N4 removed an image. Where a space was written, another walk reads each
 //! line up to the first element that ends it, and each element with a block in
 //! it is written and parsed once.
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeRef};
@@ -91,14 +105,21 @@ use crate::domain::rich_text::policy::REMOVED_WITH_CONTENT;
 use crate::domain::rich_text::report::AMMONIA_FOREIGN_TAGS;
 use crate::domain::rich_text::search_text::{BLOCK_ELEMENTS, DROPPED_CONTENT};
 
-/// The elements that N7 removes with their content and that a browser shows as
-/// a box between two words, also with nothing in them: the controls, the
-/// pictures and the players (WHATWG HTML, "Rendering"; measured in Chromium).
+/// The elements that a browser shows as a box between two words, also with
+/// nothing in them: the controls, the pictures, the players and the frames
+/// (WHATWG HTML, "Rendering"; measured in Chromium). N7 removes each with its
+/// content, but for `input`, `meter` and `progress`, which it unwraps, and an
+/// `img` or an `iframe` that content-v1 keeps.
+///
 /// The name decides, not the attributes, so that no two words are joined: an
-/// `audio` without `controls`, an `embed` without a `src` and an element that
-/// its `style` hides count too, although a browser shows nothing of them.
+/// `audio` without `controls`, an `embed` or an `img` without a `src` and an
+/// element that its `style` hides count too, although a browser shows nothing of
+/// them. The one exception is the `input` of the type `hidden`
+/// ([`is_shown_box`]).
+#[rustfmt::skip]
 const SHOWN_BOXES: &[&str] = &[
-    "audio", "button", "canvas", "embed", "marquee", "object", "select", "svg", "textarea", "video",
+    "audio", "button", "canvas", "embed", "iframe", "img", "input", "marquee", "meter", "object",
+    "progress", "select", "svg", "textarea", "video",
 ];
 
 /// What a node is (see the module documentation).
@@ -293,9 +314,61 @@ fn space() -> Node {
     })
 }
 
-/// Puts a space between two words that would run together once N7 has removed
-/// what a reader saw between them (see "An element that N7 removes with its
-/// content" in the module documentation).
+/// The texts that stand right behind one of `images` on its line of text, with
+/// nothing between the two but what shows no character: where the image goes,
+/// [`part_words`] looks whether the text runs into the word in front of it (see
+/// "What goes from between two words" in the module documentation). Each text
+/// comes with the most that a reader saw there. An image inside an element that
+/// N7 removes later, as in `<list><img></list>`, stands where that element does,
+/// and with it goes what it leaves empty: `<list><p><img></p></list>` holds a
+/// block now, and none when [`part_words`] comes to it.
+///
+/// - `html`: a parsed body that still holds the images.
+/// - `images`: `img` elements of it that are about to go.
+pub(super) fn texts_behind(html: &Html, images: &HashSet<NodeId>) -> HashMap<NodeId, Seen> {
+    let mut texts = HashMap::new();
+    if images.is_empty() {
+        return texts;
+    }
+    // What a reader saw of the images on the line since its last text.
+    let mut behind = Seen::Nothing;
+    // The unseen node that the walk is in, and whether it is or holds one of the
+    // images.
+    let mut passed: Option<(NodeId, bool)> = None;
+    for edge in dom::traverse(dom::node(html, dom::content(html))) {
+        let (node, opens) = match edge {
+            Edge::Open(node) => (node, true),
+            Edge::Close(node) => (node, false),
+        };
+        if let Some((id, holds_image)) = &mut passed {
+            *holds_image |= images.contains(&node.id());
+            if !opens && node.id() == *id {
+                if *holds_image {
+                    behind = behind.max(seen_of(node));
+                }
+                passed = None;
+            }
+            continue;
+        }
+        if let Node::Text(text) = node.value() {
+            if opens && behind > Seen::Nothing && !text.is_empty() {
+                texts.insert(node.id(), std::mem::take(&mut behind));
+            }
+            continue;
+        }
+        match kind(node) {
+            Kind::Block(_) => behind = Seen::Nothing,
+            Kind::Inline if dom::html_name(node) == Some("br") => behind = Seen::Nothing,
+            Kind::Blank | Kind::Inline => {}
+            Kind::Unseen => passed = Some((node.id(), false)),
+        }
+    }
+    texts
+}
+
+/// Puts a space between two words that would run together once the import has
+/// taken away what a reader saw between them (see "What goes from between two
+/// words" in the module documentation).
 ///
 /// One walk over the body: it notes a place when it comes to the second word,
 /// so a row of such elements gets one space, and one at the start or the end of
@@ -305,7 +378,9 @@ fn space() -> Node {
 /// pass.
 ///
 /// - `html`: a parsed body, after N4 and N5b's image and embed rules.
-pub(super) fn part_words(html: &mut Html) -> Vec<NodeId> {
+/// - `behind_images`: the texts of it that stood behind an image which N4
+///   removed, with what a reader saw there ([`texts_behind`]).
+pub(super) fn part_words(html: &mut Html, behind_images: &HashMap<NodeId, Seen>) -> Vec<NodeId> {
     let root = dom::content(html);
     let mut places = Vec::new();
     let mut line = Line::default();
@@ -327,6 +402,9 @@ pub(super) fn part_words(html: &mut Html) -> Vec<NodeId> {
         }
         if let Node::Text(text) = node.value() {
             if opens {
+                if let Some(seen) = behind_images.get(&node.id()) {
+                    line.part(Place::Before(node.id()), || *seen);
+                }
                 places.extend(line.read(text));
             }
             continue;
@@ -334,45 +412,71 @@ pub(super) fn part_words(html: &mut Html) -> Vec<NodeId> {
         match kind(node) {
             Kind::Block(_) => line = Line::default(),
             Kind::Inline if dom::html_name(node) == Some("br") => line = Line::default(),
-            Kind::Inline if opens => line.opened.push(node.id()),
+            // A control that N7 unwraps parts what it holds from the words on
+            // either side of it.
+            Kind::Inline if opens => {
+                if is_shown_box(node) {
+                    line.part(Place::Before(node.id()), || Seen::Shown);
+                }
+                line.opened.push(node.id());
+            }
             Kind::Inline => {
                 line.opened.pop_if(|opened| *opened == node.id());
+                if is_shown_box(node) {
+                    line.part(Place::Behind(node.id()), || Seen::Shown);
+                }
             }
             Kind::Blank | Kind::Unseen => {
                 passed = Some(node.id());
-                line.pass(node);
+                line.part(Place::Before(node.id()), || seen_of(node));
             }
         }
     }
     places
         .into_iter()
-        .map(|place| dom::insert_before(html, place, space()))
+        .map(|place| match place {
+            Place::Before(id) => dom::insert_before(html, id, space()),
+            Place::Behind(id) => dom::insert_after(html, id, space()),
+        })
         .collect()
+}
+
+/// Where a space may stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Right in front of this node.
+    Before(NodeId),
+    /// Right behind this node.
+    Behind(NodeId),
 }
 
 /// What the walk of [`part_words`] knows of the line of text that it is in.
 #[derive(Debug, Default)]
 struct Line {
     /// The last character of the word that ends right in front of the walk, but
-    /// for what N7 removes; `None` when none does.
+    /// for what goes; `None` when none does.
     word_end: Option<char>,
     /// The inline elements around the walk that hold no character yet, the
     /// outermost first.
     opened: Vec<NodeId>,
     /// Where a space may part that word from the next one, and the most that a
-    /// reader saw of what N7 removes behind it.
-    gap: Option<(NodeId, Seen)>,
+    /// reader saw of what goes behind it.
+    gap: Option<(Place, Seen)>,
 }
 
 impl Line {
-    /// Goes past `node`, which N7 removes.
-    fn pass(&mut self, node: NodeRef<'_, Node>) {
+    /// Notes that something goes from the line here.
+    ///
+    /// - `place`: where the space may stand when no inline element is open
+    ///   that holds no character yet; it stands in front of such a one.
+    /// - `seen`: what a reader saw of it, asked only where it matters.
+    fn part(&mut self, place: Place, seen: impl FnOnce() -> Seen) {
         let (place, so_far) = self.gap.unwrap_or_else(|| {
-            let place = self.opened.first().copied().unwrap_or(node.id());
+            let place = self.opened.first().map_or(place, |id| Place::Before(*id));
             (place, Seen::Nothing)
         });
         if self.word_end.is_some() && so_far < Seen::Gap {
-            let seen = seen_of(node).max(so_far);
+            let seen = seen().max(so_far);
             if seen > Seen::Nothing {
                 self.gap = Some((place, seen));
             }
@@ -381,7 +485,7 @@ impl Line {
 
     /// Goes past the text `text`, and returns where a space must stand in front
     /// of it.
-    fn read(&mut self, text: &str) -> Option<NodeId> {
+    fn read(&mut self, text: &str) -> Option<Place> {
         let (first, last) = (text.chars().next()?, text.chars().next_back()?);
         let line = std::mem::replace(
             self,
@@ -396,11 +500,12 @@ impl Line {
     }
 }
 
-/// What a reader of the legacy body saw of an element that N7 removes with its
-/// content, the least first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Seen {
+/// What a reader of the legacy body saw of something that the import takes
+/// away, the least first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Seen {
     /// Nothing.
+    #[default]
     Nothing,
     /// A box or a text. The search text reads the element as a part of the line.
     Shown,
@@ -409,7 +514,8 @@ enum Seen {
 }
 
 /// What a reader of the legacy body saw in the place of `node`, which N7
-/// removes with its content.
+/// removes with its content, or N4. An `iframe` shows a box and nothing of what it
+/// holds.
 ///
 /// - `node`: a [`Kind::Unseen`] node of a parsed body.
 fn seen_of(node: NodeRef<'_, Node>) -> Seen {
@@ -428,12 +534,18 @@ fn seen_of(node: NodeRef<'_, Node>) -> Seen {
         let seen = match inner.value() {
             Node::Text(text) if text.contains(char::is_whitespace) => Seen::Gap,
             Node::Text(text) if !text.is_empty() => Seen::Shown,
-            Node::Element(element) if DROPPED_CONTENT.contains(&element.name()) => {
-                passed = Some(inner.id());
-                Seen::Nothing
+            Node::Element(element) => {
+                if DROPPED_CONTENT.contains(&element.name()) {
+                    passed = Some(inner.id());
+                }
+                if parts_the_line(inner) {
+                    Seen::Gap
+                } else if is_shown_box(inner) {
+                    Seen::Shown
+                } else {
+                    Seen::Nothing
+                }
             }
-            Node::Element(_) if parts_the_line(inner) => Seen::Gap,
-            Node::Element(element) if SHOWN_BOXES.contains(&element.name()) => Seen::Shown,
             _ => Seen::Nothing,
         };
         if seen == Seen::Gap {
@@ -442,6 +554,22 @@ fn seen_of(node: NodeRef<'_, Node>) -> Seen {
         most = most.max(seen);
     }
     most
+}
+
+/// Whether `node` is one of [`SHOWN_BOXES`], but for an `input` of the type
+/// `hidden`: that one is no control, and no browser shows it. Like a browser,
+/// the test ignores the case of the type and takes a type with a space in it for
+/// an unknown one, which is a text field.
+///
+/// - `node`: any node of a parsed body.
+fn is_shown_box(node: NodeRef<'_, Node>) -> bool {
+    node.value().as_element().is_some_and(|element| {
+        let hidden = element.name() == "input"
+            && element
+                .attr("type")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"));
+        SHOWN_BOXES.contains(&element.name()) && !hidden
+    })
 }
 
 /// Whether `node` is a `br` or a block, at which the search text ends a word.
@@ -458,7 +586,7 @@ fn parts_the_line(node: NodeRef<'_, Node>) -> bool {
 ///
 /// - `before`: the character in front of the box.
 /// - `after`: the one behind it.
-const fn takes_a_space(before: char, after: char) -> bool {
+pub(super) const fn takes_a_space(before: char, after: char) -> bool {
     let opens = matches!(before, '(' | '[' | '{' | '„');
     let closes = matches!(
         after,
@@ -743,12 +871,12 @@ mod tests {
     /// `body` after [`part_words`].
     fn parted(body: &str) -> String {
         let mut html = dom::parse(body);
-        part_words(&mut html);
+        part_words(&mut html, &HashMap::new());
         dom::serialise(&html)
     }
 
     #[test]
-    fn two_words_are_parted_where_a_reader_saw_a_gap_in_what_n7_removes() {
+    fn two_words_are_parted_where_a_reader_saw_something_that_goes() {
         for removed in [
             // White space, a break or a block, at any depth.
             "<button><br></button>",
@@ -771,6 +899,26 @@ mod tests {
             "<applet><object></object></applet>",
             "<math><mi><button></button></mi></math>",
             "<xml><b><svg><circle></circle></svg></b></xml>",
+            // An image and an iframe that N7 removes, whatever they hold and
+            // wherever they stand.
+            r#"<img src="https://example.org/a.jpg">"#,
+            "<img>",
+            r#"<iframe src="https://example.org/"></iframe>"#,
+            "<iframe> x </iframe>",
+            r#"<a href="/x"><img src="https://example.org/a.jpg"></a>"#,
+            "<picture><source><img></picture>",
+            "<list><b><img></b></list>",
+            "<xml><iframe></iframe></xml>",
+            // A control that N7 unwraps.
+            "<input>",
+            r#"<input type="checkbox">"#,
+            r#"<input src="/storage/a.jpg" type="image">"#,
+            // Only a type of exactly this name hides an `input`.
+            r#"<input type=" hidden ">"#,
+            "<label><input></label>",
+            "<list><input></list>",
+            "<progress></progress>",
+            "<meter></meter>",
         ] {
             let body = format!("a{removed}b");
             assert_eq!(parted(&body), format!("a {removed}b"));
@@ -787,17 +935,111 @@ mod tests {
             "<list><b></b></list>",
             "<xml><script> s </script><!-- c --></xml>",
             "<list><template><button></button></template></list>",
-            // An image and an iframe that N7 removes.
-            r#"<img src="https://example.org/a.jpg">"#,
-            "<iframe> x </iframe>",
+            // No browser shows this control, and nobody opens the image.
+            r#"<input type="hidden">"#,
+            r#"<input type="HIDDEN" value="x">"#,
+            r#"<list><input type="hidden"></list>"#,
+            "<template><img><iframe></iframe><input></template>",
+            // What stands around a picture or beside a word without a box.
+            "<picture><source></picture>",
+            "<label></label>",
+            "<wbr>",
         ] {
             let body = format!("a{unseen}b");
             assert_eq!(parted(&body), body);
         }
     }
 
+    /// N7 leaves the text of a `progress` in the line. The box stood on both
+    /// sides of it.
     #[test]
-    fn the_space_for_what_n7_removes_stands_alone_between_two_words() {
+    fn the_text_that_an_unwrapped_control_leaves_is_parted_on_both_sides() {
+        for (body, expected) in [
+            ("a<progress>5%</progress>b", "a <progress>5%</progress> b"),
+            (
+                "<b>a<meter><i>5%</i></meter></b><i>b</i>",
+                "<b>a <meter><i>5%</i></meter> </b><i>b</i>",
+            ),
+            // At a closing mark, and at the start and the end of the line.
+            ("a<progress>5%</progress>.", "a <progress>5%</progress>."),
+            (
+                "<p><progress>5%</progress></p>",
+                "<p><progress>5%</progress></p>",
+            ),
+            // Another space or a line break parts them already.
+            (
+                "a <progress> 5% </progress>b",
+                "a <progress> 5% </progress>b",
+            ),
+            (
+                "a<br><progress>5%</progress><br>b",
+                "a<br><progress>5%</progress><br>b",
+            ),
+        ] {
+            assert_eq!(parted(body), expected);
+        }
+    }
+
+    /// `body` after [`part_words`], when all its `img` elements have gone before,
+    /// as N4 takes them.
+    fn parted_without_images(body: &str) -> String {
+        let mut html = dom::parse(body);
+        let images: HashSet<NodeId> = dom::elements_named(&html, "img").into_iter().collect();
+        let behind = texts_behind(&html, &images);
+        for image in images {
+            dom::detach(&mut html, image);
+        }
+        part_words(&mut html, &behind);
+        dom::serialise(&html)
+    }
+
+    #[test]
+    fn a_text_behind_an_image_that_n4_removed_is_parted_like_any_other() {
+        for (body, expected) in [
+            ("a<img>b", "a b"),
+            ("a<img><img><!-- c --><i></i>b", "a<!-- c --><i></i> b"),
+            // In front of the mark that holds nothing before the next word.
+            ("a<u><img><b>b</b></u>", "a <u><b>b</b></u>"),
+            ("<b>a<img></b>b", "<b>a</b> b"),
+            // Past an element that goes later, which leaves no second space.
+            ("a<img><button><br></button>b", "a <button><br></button>b"),
+            ("a<img><script> s </script>b", "a<script> s </script> b"),
+            // Two words on either side of each.
+            ("a<img>b<img>c", "a b c"),
+            // With the image inside an element that N7 removes later.
+            ("a<list><img></list>b", "a<list></list> b"),
+            (
+                "a<xml><u><img>x</u></xml><b>b</b>",
+                "a <xml><u>x</u></xml><b>b</b>",
+            ),
+        ] {
+            assert_eq!(parted_without_images(body), expected, "{body}");
+        }
+        for (body, same) in [
+            // At the start and the end of a line, and in another one.
+            ("<p><img>a<img></p>", "<p>a</p>"),
+            ("<p>a<img></p><p>b</p>", "<p>a</p><p>b</p>"),
+            ("a<img><br>b", "a<br>b"),
+            ("a<br><img>b", "a<br>b"),
+            // White space parts the words already.
+            ("a <img>b", "a b"),
+            ("a<img> b", "a b"),
+            // In front of a closing mark and behind an opening one.
+            ("a<img>.", "a."),
+            ("(<img>a", "(a"),
+            ("a<list><img></list>.", "a<list></list>."),
+            ("(<mi><b><img></b></mi>a", "(<mi><b></b></mi>a"),
+            ("a<list><img></list><br>b", "a<list></list><br>b"),
+            // No text of an element that goes stands behind it.
+            ("a<img><button>x</button>", "a<button>x</button>"),
+            ("ab", "ab"),
+        ] {
+            assert_eq!(parted_without_images(body), same, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_space_for_what_goes_stands_alone_between_two_words() {
         for (body, expected) in [
             // A row of them leaves one, whatever else stands among them.
             (
@@ -821,6 +1063,11 @@ mod tests {
                 "<p>a<button></button>b<svg></svg>c</p>",
                 "<p>a <button></button>b <svg></svg>c</p>",
             ),
+            // The same for the others that go, in one row and in two gaps.
+            (
+                "a<img><input><i></i><iframe></iframe>b<b><input></b>c",
+                "a <img><input><i></i><iframe></iframe>b <b><input></b>c",
+            ),
         ] {
             assert_eq!(parted(body), expected);
         }
@@ -843,6 +1090,10 @@ mod tests {
             "<object>a<button> </button>b</object>",
         ] {
             assert_eq!(parted(body), body);
+            for other in ["<img>", "<iframe> x </iframe>", "<input>"] {
+                let body = dom::serialise(&dom::parse(&body.replace("<button> </button>", other)));
+                assert_eq!(parted(&body), body);
+            }
         }
     }
 
@@ -853,11 +1104,16 @@ mod tests {
             "<list><svg></svg></list>",
             "<button>x</button>",
             "<button></button><!-- c --><math></math><svg></svg>",
+            r#"<img src="https://example.org/a.jpg">"#,
+            "<iframe> x </iframe>",
+            "<input>",
+            "<img><input><meter></meter>",
         ];
         // The search text has two words there, so the space stays.
         const GAPS: &[&str] = &[
             "<button> </button>",
             "<button></button><svg><text> </text></svg>",
+            "<img><button> </button>",
         ];
         for (before, after, space) in [
             ("a", ".", ""),
@@ -955,9 +1211,9 @@ mod tests {
     }
 
     /// An element that the policy adds to its list needs a place in the table
-    /// of the module documentation.
+    /// of the module documentation, and every box has one way in which it goes.
     #[test]
-    fn it_is_known_what_a_browser_shows_of_every_removed_element() {
+    fn it_is_known_what_a_browser_shows_of_every_element_that_goes() {
         // They show their content, as an element without a meaning does. The
         // parser drops the tags `frame` and `frameset`.
         const CONTENT_ONLY: &[&str] = &["applet", "frame", "frameset", "math", "xml"];
@@ -967,7 +1223,15 @@ mod tests {
             assert_eq!(places, 1, "{name}");
         }
         for name in SHOWN_BOXES {
-            assert!(REMOVED_WITH_CONTENT.contains(name), "{name}");
+            // N7 removes what is unseen with its content and unwraps what is
+            // inline, and content-v1 has none of the three.
+            let expected = match *name {
+                "input" | "meter" | "progress" => Kind::Inline,
+                _ => Kind::Unseen,
+            };
+            assert_eq!(kind_of_name(name), expected, "{name}");
+            let kept = ELEMENTS.iter().any(|element| element.name == *name);
+            assert_eq!(kept, ["iframe", "img"].contains(name), "{name}");
         }
         assert!(SHOWN_BOXES.is_sorted());
     }

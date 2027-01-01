@@ -22,12 +22,12 @@ height, and the place of the images and the embeds; the tables; and the
 structure, which is the paragraphs, the lists, the marks, the empty links and
 the white space), `n6-` (the dead
 host's links), `n7-` (the sanitiser: one fixture per planned N7 rule, named
-after it, `n7-` and the rule's name with `-` for `_`, and two whose removals
-no step plans, one of them for the words beside a removed element), `n8-` (the
-serialisation: only five character references left, double-quoted attributes,
-void tags without a slash), `n9-` (a content-v1 body, which comes out
-unchanged), or `alt-` (images without alt text, which are reported, never
-changed).
+after it, `n7-` and the rule's name with `-` for `_`, and three whose
+removals no step plans, two of them for the words beside a removed element, a
+refused picture or frame, or a control), `n8-` (the serialisation: only five
+character references left, double-quoted attributes, void tags without a
+slash), `n9-` (a content-v1 body, which comes out unchanged), or `alt-`
+(images without alt text, which are reported, never changed).
 
 The runner normalises every input as the importer normalises the body of post
 91, so an `n4-` output names files in `/storage/uploads/posts/91/`, and it
@@ -38,7 +38,9 @@ that normalising `<name>.out.html` again returns it with no rule hit and no
 unplanned removal (P4), that the step of the name fired, that the text a
 reader reads is the same in both files (V5(c), compared as search text, but
 for the address that N1 or N2 writes as the text of a link whose wrapper or
-iframe showed none, listed in the runner's `INSERTED_LINK_TEXT`), and
+iframe showed none, listed in the runner's `INSERTED_LINK_TEXT`, and for the
+space between two words that only a picture, a frame or a control parted,
+listed in its `PARTED_WORDS`), and
 that `<name>.out.html` is the sanitiser's fixed point too (N9). Since N7 runs
 in the normaliser, every output is content-v1. A fixture from which N7
 removes something that no step planned is listed in the runner's

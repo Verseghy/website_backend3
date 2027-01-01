@@ -18,9 +18,9 @@
 //! - **the text**: no word is lost, added, joined with another or split
 //!   (V5(c)). The search text tells the words apart, with the list of block
 //!   elements that the rules use too (`BLOCK_ELEMENTS`), which has tests of
-//!   its own (`search_text.rs`). What N7 removes with its content has a
-//!   property of its own, which knows of each such element whether a reader
-//!   saw a gap there (`REMOVED`);
+//!   its own (`search_text.rs`). What the import takes from a line of words
+//!   has a property of its own, which knows of each such element whether it
+//!   parted two words (`REMOVED`);
 //! - **the end**: normalising the output again changes nothing (P4);
 //! - **the counts**: a body whose DOM changed has a rule hit or an unplanned
 //!   removal (V5(b));
@@ -35,6 +35,7 @@ pub(super) mod tests {
     use proptest::prelude::*;
     use scraper::{ElementRef, Html, Node};
 
+    use super::super::embeds::tests::imported;
     use super::super::structure::tests::EMPTIED;
     use super::super::tests::SANITIZER;
     use super::super::*;
@@ -288,8 +289,9 @@ pub(super) mod tests {
     /// This check leaves out every body with one of the three elements; V5 (c)
     /// tells the cases apart, and refuses the last
     /// (`import_mysql::body_checks`, data-migration.md §10). It is not for a
-    /// body with a control or a picture that N7 removes, which leaves a space
-    /// where the search text sees nothing ([`arb_removed`] says what it leaves).
+    /// body with a control that goes, which leaves a space where the search text
+    /// sees nothing, as an image or an iframe that goes does
+    /// ([`arb_removed`] says what each leaves).
     ///
     /// The search text is what tells: it reads the white space and the blocks of
     /// a body as a browser does.
@@ -421,15 +423,15 @@ pub(super) mod tests {
         prop::collection::vec(one, 1..4).prop_map(|pieces| pieces.concat())
     }
 
-    /// What [`arb_removed`] writes for a removed element that leaves a space
+    /// What [`arb_removed`] writes for an element that leaves a space
     /// only where no mark stands in its way ([`words_read`]): a character that
     /// no body here holds.
-    const SHOWN: &str = "\u{e000}";
+    pub(in crate::domain) const SHOWN: &str = "\u{e000}";
 
-    /// Elements that N7 removes with their content, one of each kind of
-    /// `kinds.rs` ("An element that N7 removes with its content"), and what
-    /// takes the place of each in a line: a space, [`SHOWN`], or nothing. None
-    /// holds a character that a reader sees ([`REMOVED_WITH_A_TEXT`]).
+    /// What the import takes from a line, one of each kind of `kinds.rs` ("What
+    /// goes from between two words"), and what takes the place of each: a space,
+    /// [`SHOWN`], or nothing. None holds a character that a reader sees
+    /// ([`REMOVED_WITH_A_TEXT`]).
     #[rustfmt::skip]
     const REMOVED: &[(&str, &str)] = &[
         // White space, a line break or a block, which the search text sees too.
@@ -446,6 +448,22 @@ pub(super) mod tests {
         (r#"<video src="/a.mp4"></video>"#, SHOWN), ("<canvas></canvas>", SHOWN),
         ("<list><button></button></list>", SHOWN), ("<applet><embed></applet>", SHOWN),
         ("<math><mi><button></button></mi></math>", SHOWN),
+        // An image that content-v1 refuses, alone, in a link and inside another
+        // element, and the one of 1×1 px that N4 removes.
+        (r#"<img src="https://example.org/a.jpg">"#, SHOWN), ("<img>", SHOWN),
+        (r#"<a href="/x"><img src="https://example.org/a.jpg"></a>"#, SHOWN),
+        ("<list><img></list>", SHOWN),
+        (r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAAA==">"#, SHOWN),
+        (r#"<list><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></list>"#, SHOWN),
+        (r#"<list><p><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></p></list>"#, " "),
+        // An iframe without an address, with one that the editor does not read,
+        // and with a text that no browser shows.
+        ("<iframe></iframe>", SHOWN), ("<iframe> </iframe>", SHOWN),
+        (r#"<iframe src="https://www.youtube.com/embed/rovid"></iframe>"#, SHOWN),
+        // A control that N7 unwraps, and one that no browser shows.
+        ("<input>", SHOWN), (r#"<input type="checkbox">"#, SHOWN),
+        ("<progress></progress>", SHOWN), ("<meter></meter>", SHOWN),
+        (r#"<input type="hidden" value="s">"#, ""),
         // Nothing that a browser shows.
         ("<math></math>", ""), ("<list><b></b></list>", ""), ("<xml><!-- c --></xml>", ""),
         ("<script> s </script>", ""), ("<style> s </style>", ""), ("<!-- c -->", ""),
@@ -454,7 +472,8 @@ pub(super) mod tests {
     ];
 
     /// The same with a text that N7 removes too, so that V5 (c) refuses the
-    /// body. The words on either side of it still are two.
+    /// body. The words on either side of it still are two. V5 (c) reads no text
+    /// in an `iframe`, but the removal of one with a text is listed with it.
     const REMOVED_WITH_A_TEXT: &[(&str, &str)] = &[
         ("<button>x</button>", SHOWN),
         ("<svg><text>x</text></svg>", SHOWN),
@@ -482,9 +501,10 @@ pub(super) mod tests {
     /// as a pair: the body, and the same body with what takes the place of
     /// each such element ([`words_read`]).
     ///
-    /// A `center` gets no element that holds a block: N3 gives the text in
-    /// front of a mark with a block in it a paragraph of its own, also where N7
-    /// removes that block (data-migration.md §7.4), and so may split a word.
+    /// A `center` gets no element that holds a block, and no `iframe`: N3 gives
+    /// the text in front of a mark with a block in it, and of an `iframe`, a
+    /// paragraph of its own, also where N7 removes the block or the `iframe`
+    /// (data-migration.md §7.4), and so parts the words by itself.
     ///
     /// - `with_a_text`: whether [`REMOVED_WITH_A_TEXT`] is among them too.
     /// - `white_space`: whether white space stands beside them.
@@ -530,8 +550,8 @@ pub(super) mod tests {
                     body.push_str(open);
                 }
                 let parts_a_centre = |piece: &str| {
-                    let blocks = ["<p>", "<div>", "<li>", "<h2>"];
-                    blocks.iter().any(|block| piece.contains(block))
+                    let parts = ["<p>", "<div>", "<li>", "<h2>", "<iframe"];
+                    parts.iter().any(|part| piece.contains(part))
                 };
                 for (piece, left) in line {
                     if open == "<center>" && parts_a_centre(piece) {
@@ -578,6 +598,36 @@ pub(super) mod tests {
             (
                 "<p>alma<list><button></button></list>k\u{f6}rte</p>",
                 "<p>alma k\u{f6}rte</p>",
+            ),
+            // A picture and a frame that content-v1 refuses, and a control that N7
+            // unwraps, alone and in a mark or a link that goes with it.
+            (
+                "<p>alma<img src=\"https://example.org/a.jpg\">k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            (
+                "<p>alma<a href=\"/x\"><img src=\"https://example.org/a.jpg\"></a>k\u{f6}rte</p>",
+                "<p>alma k\u{f6}rte</p>",
+            ),
+            (
+                "<h2>alma<iframe src=\"https://example.org/1\"></iframe>k\u{f6}rte</h2>",
+                "<h2>alma k\u{f6}rte</h2>",
+            ),
+            (
+                "<ul><li>alma<strong><input type=\"checkbox\"></strong>k\u{f6}rte</li></ul>",
+                "<ul><li>alma k\u{f6}rte</li></ul>",
+            ),
+            (
+                "<p>alma<progress>50%</progress>k\u{f6}rte</p>",
+                "<p>alma 50% k\u{f6}rte</p>",
+            ),
+            (
+                "<p>alma<img>, (<input>b)<iframe></iframe>.</p>",
+                "<p>alma, (b).</p>",
+            ),
+            (
+                "<p>al<input type=\"hidden\" value=\"1\">ma</p>",
+                "<p>alma</p>",
             ),
             // In front of a closing mark only white space, a `br` or a block in
             // the element leaves one.
@@ -710,12 +760,12 @@ pub(super) mod tests {
             }
         }
 
-        /// Two words stay two where a reader saw a gap in an element that N7
-        /// removes with its content, and one word stays one where no reader saw
-        /// anything of it. The space comes alone, and it settles.
+        /// Two words stay two where a reader saw anything of an element that the
+        /// import takes away, and one word stays one where no reader did. The
+        /// space comes alone, and it settles.
         #[test]
-        fn what_n7_removes_leaves_the_words_that_a_reader_saw((raw, read) in arb_removed(true, true)) {
-            let out = normalise(&raw, &SANITIZER)
+        fn what_goes_leaves_the_words_that_a_reader_saw((raw, read) in arb_removed(true, true)) {
+            let out = imported(&raw)
                 .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
             prop_assert_eq!(
                 html_to_search_text(&out.html),
@@ -734,8 +784,8 @@ pub(super) mod tests {
         /// `center` inside a mark leaves a space of N3's own, which N7's parse
         /// may put at the end of a line in the same way.
         #[test]
-        fn the_space_for_what_n7_removes_is_no_rule_hit((raw, _) in arb_removed(true, false)) {
-            let out = normalise(&raw, &SANITIZER)
+        fn the_space_for_what_goes_is_no_rule_hit((raw, _) in arb_removed(true, false)) {
+            let out = imported(&raw)
                 .map_err(|error| TestCaseError::fail(format!("{raw:?}: refused: {error}")))?;
             if out.report.count(Rule::CenterAlignmentDropped) > 0 {
                 return Ok(());
