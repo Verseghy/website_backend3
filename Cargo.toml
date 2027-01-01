@@ -476,7 +476,7 @@ ring = "0.17"
 # deny.toml does not list (cargo-deny does not check the licences of
 # development dependencies). The smoke suite has a small check of its own
 # instead (src/domain/smoke/schema.rs).
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 
 [package]
 name = "backend3"
