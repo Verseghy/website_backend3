@@ -64,7 +64,13 @@
 //! (`image_layout::remove_emptied`): the paragraph, the inline elements
 //! around it, and a heading, `div` or caption that held nothing else. The
 //! size comes from the header that the upload code reads too
-//! ([`inspect`]); no picture is decoded.
+//! ([`inspect`]); no picture is decoded. A browser gives such an image a box
+//! in the line all the same, one pixel wide or as wide as its attributes say, so
+//! two words on either side of it are two, and a space takes its place
+//! (research: DECISIONS R96 (D455)). This step writes none: N5b may still split
+//! the line there. It returns the texts that stood behind the images, and
+//! `kinds::part_words` looks at them later in the pass (`kinds.rs`, "What goes
+//! from between two words").
 //!
 //! **Bounds.** A crafted body must not use up the memory of the import's
 //! pod. The decoded pictures of a body are never larger than its text, which
@@ -80,11 +86,11 @@
 //! every address in the first pass, so a later pass finds none.
 //!
 //! **Cost.** One walk finds the images, each walks its ancestors once, each
-//! address is read once, and one more walk removes what the 1×1 images leave
-//! empty.
+//! address is read once, and for 1×1 images one more walk finds the texts behind
+//! them and one removes what they leave empty.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use base64::{
@@ -98,6 +104,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::dom;
 use super::image_layout::{remove_emptied, stands_in_kept_markup};
+use super::kinds::{self, Seen};
 use super::report::{NormaliseReport, Rule};
 use crate::domain::image_optimise::{Dimensions, ImageError, ImageFormat, PixelBudget, inspect};
 use crate::domain::media_paths::UPLOADS;
@@ -357,6 +364,9 @@ impl Extraction {
     /// Applies N4 to every inline image of `html` (see the module
     /// documentation).
     ///
+    /// Returns the texts that stood right behind a 1×1 image on their line, with
+    /// what a reader saw there, for [`kinds::part_words`].
+    ///
     /// - `html`: a parsed body, after N3.
     /// - `report`: the report of the current run.
     ///
@@ -368,9 +378,10 @@ impl Extraction {
         &mut self,
         html: &mut Html,
         report: &mut NormaliseReport,
-    ) -> Result<(), InlineImageError> {
-        // The elements that the 1×1 images left, for one clean-up at the end.
-        let mut left = HashSet::new();
+    ) -> Result<HashMap<NodeId, Seen>, InlineImageError> {
+        // The 1×1 images and the elements around them, for one removal and one
+        // clean-up at the end.
+        let (mut pixels, mut left) = (HashSet::new(), HashSet::new());
         for (index, id) in dom::elements_named(html, "img").into_iter().enumerate() {
             let picture = {
                 let node = dom::node(html, id);
@@ -392,7 +403,7 @@ impl Extraction {
             match picture {
                 Picture::Pixel => {
                     left.extend(ancestors_below_root(html, id));
-                    dom::detach(html, id);
+                    pixels.insert(id);
                     report.record(Rule::InlinePixelRemoved);
                 }
                 Picture::File(image) => {
@@ -406,8 +417,12 @@ impl Extraction {
                 }
             }
         }
+        let texts = kinds::texts_behind(html, &pixels);
+        for id in pixels {
+            dom::detach(html, id);
+        }
         remove_emptied(html, &left);
-        Ok(())
+        Ok(texts)
     }
 
     /// The picture that `address` holds.
@@ -669,6 +684,7 @@ mod tests {
     use super::*;
     use crate::domain::normalise::tests::SANITIZER;
     use crate::domain::normalise::{NormaliseError, Normalised, normalise_with_images};
+    use crate::domain::rich_text::search_text::html_to_search_text;
     use crate::domain::rich_text::walks::visits;
 
     /// Post 91's folder.
@@ -858,7 +874,8 @@ mod tests {
             ),
             (format!("<p>{pixel}{pixel}</p>"), ""),
             (format!("<h2>{pixel}</h2><p>b</p>"), "<p>b</p>"),
-            // What still shows something stays.
+            // What still shows something stays. The space between the two words
+            // comes later in the pass (the next test).
             (format!("<p>a{pixel}b</p>"), "<p>ab</p>"),
             (format!("<p>{pixel}<br></p>"), "<p><br></p>"),
             (format!("<p>{pixel}&nbsp;</p>"), "<p>&nbsp;</p>"),
@@ -887,6 +904,68 @@ mod tests {
         for picture in [gif(1, 2), gif(2, 1)] {
             let (_, planned, _) = n4(&image("image/gif", &picture)).expect("a picture");
             assert_eq!(planned.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_space_takes_the_place_of_a_pixel_between_two_words() {
+        let pixel = image("image/gif", &gif(1, 1));
+        let kept = r#"<img src="/storage/uploads/a.jpg" alt="a">"#;
+        let paragraph = r#"<p><img src="/storage/uploads/a.jpg" alt="a" style="display: block; height: auto; margin: 0 auto; max-width: 100%"></p>"#;
+        for (body, expected) in [
+            (format!("<p>a{pixel}b</p>"), "<p>a b</p>".to_owned()),
+            (format!("<h2>a{pixel}{pixel}b</h2>"), "<h2>a b</h2>".into()),
+            // With the link or the mark that it leaves empty, and with a second
+            // thing that goes later.
+            (
+                format!(r#"<p>a<a href="/x">{pixel}</a>b</p>"#),
+                "<p>a b</p>".into(),
+            ),
+            (
+                format!("<ul><li>a{pixel}<button></button>b</li></ul>"),
+                "<ul><li>a b</li></ul>".into(),
+            ),
+            // Inside an element that N7 removes, but that N4 looks into.
+            (
+                format!("<p>a<list>{pixel}</list>b<mi><i>{pixel}</i></mi>c</p>"),
+                "<p>a b c</p>".into(),
+            ),
+            // The paragraph in that element, which goes with the image, parts the
+            // words also at a mark: the search text has a gap there.
+            (
+                format!("<h2>a<list><p>{pixel}</p></list>, b<list>{pixel}</list>.</h2>"),
+                "<h2>a , b.</h2>".into(),
+            ),
+            // Not at a mark, at the start or the end, or beside a gap.
+            (
+                format!("<p>a{pixel}, ({pixel}b)</p>"),
+                "<p>a, (b)</p>".into(),
+            ),
+            (format!("<p>{pixel}a{pixel}</p>"), "<p>a</p>".into()),
+            (format!("<p>a{pixel}<br>b</p>"), "<p>a<br>b</p>".into()),
+            (
+                format!("<p>a</p>{pixel}<p>b</p>"),
+                "<p>a</p><p>b</p>".into(),
+            ),
+            // N5b splits the line there, so nothing else is needed; where it
+            // moves the picture out of the line, the pixel still parts the words.
+            (
+                format!("<p>a{pixel}{kept}b</p>"),
+                format!("<p>a</p>{paragraph}<p>b</p>"),
+            ),
+            (
+                format!("<ul><li>a{pixel}{kept}b</li></ul>"),
+                format!("{paragraph}<ul><li>a b</li></ul>"),
+            ),
+        ] {
+            let out = whole(&body).expect("a pixel");
+            assert_eq!(out.html, expected, "{body}");
+            assert_eq!(out.report.count(Rule::WhiteSpaceCollapsed), 0, "{body}");
+            assert_eq!(
+                out.report.count(Rule::InlinePixelRemoved),
+                body.matches("data:").count(),
+                "{body}"
+            );
         }
     }
 
@@ -1158,7 +1237,7 @@ mod tests {
             extraction.bytes = held;
             let extracted = extraction
                 .extract(&mut dom::parse(&body), &mut NormaliseReport::default())
-                .map(|()| extraction.bytes);
+                .map(|_| extraction.bytes);
             assert_eq!(extracted, result, "{held} bytes before the body");
         }
     }
@@ -1227,10 +1306,11 @@ mod tests {
     fn many_inline_images_are_read_in_one_walk_and_one_clean_up() {
         // The visits of the tree that a third hundred of pieces adds are
         // those that the second adds (`cost.rs` says why this is counted and
-        // not timed).
+        // not timed). An element that N7 removes later is looked into for the
+        // image that it holds.
+        let pixel = image("image/gif", &gif(1, 1));
         let piece = format!(
-            "<strong>{}</strong>{}",
-            image("image/gif", &gif(1, 1)),
+            "<strong>{pixel}</strong><list>{pixel}</list>{}",
             image("image/gif", &gif(2, 1))
         );
         let [one, two, three] = [100, 200, 300].map(|pieces| {
@@ -1238,7 +1318,7 @@ mod tests {
             let before = visits();
             let (_, planned, report) = n4(&body).expect("small pictures");
             assert_eq!(planned.len(), pieces);
-            assert_eq!(report.count(Rule::InlinePixelRemoved), pieces);
+            assert_eq!(report.count(Rule::InlinePixelRemoved), 2 * pieces);
             visits() - before
         });
         assert!(two - one >= 100, "the walks are counted");
@@ -1298,6 +1378,39 @@ mod tests {
                 prop_assert_eq!(&picture.bytes, &bytes);
                 prop_assert_eq!(picture.dimensions.width(), u32::from(width));
                 prop_assert_eq!(picture.dimensions.height(), u32::from(height));
+            }
+        }
+
+        /// A pixel leaves the words that an image leaves which N7 removes: that
+        /// one still stands in the line when the words are parted, and of the
+        /// pixel only the text behind it is known.
+        #[test]
+        fn a_pixel_parts_the_words_that_a_refused_image_parts(
+            pieces in prop::collection::vec(
+                prop::sample::select(vec![
+                    "IMAGE", "IMAGE", "IMAGE", "<list>IMAGE</list>", "<mi><b>IMAGE</b></mi>",
+                    "<list><p>IMAGE</p></list>", "a", "bc", "é", "a.", ", b", "(", " ",
+                    "<br>", "<b>", "</b>", "<b>", "</b>", "<a href=\"/x\">", "</a>", "<i></i>",
+                    "<!-- c -->", "<script>s</script>", "<button></button>", "<button> </button>",
+                    "<p>", "</p>", "<h2>", "</h2>", "<ul><li>", "</li></ul>", "<div>", "</div>",
+                    "<center>", "</center>",
+                    "<img src=\"/storage/uploads/a.jpg\" alt=\"a\">",
+                ]),
+                0..14,
+            ),
+        ) {
+            let raw = pieces.concat();
+            let [pixel, refused] = [image("image/gif", &gif(1, 1)), "<img>".to_owned()]
+                .map(|image| whole(&raw.replace("IMAGE", &image)).map(|out| out.html));
+            if let (Ok(pixel), Ok(refused)) = (pixel, refused) {
+                prop_assert_eq!(
+                    html_to_search_text(&pixel),
+                    html_to_search_text(&refused),
+                    "{:?} -> {:?} and {:?}",
+                    raw,
+                    pixel,
+                    refused
+                );
             }
         }
     }

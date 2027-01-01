@@ -47,7 +47,9 @@
 //!   padlet (decision 15). The link's text is the text the wrapper showed
 //!   (the fallback that a social network's markup carries), white space
 //!   collapsed, or the address when it showed none, so no text that readers
-//!   and the search found is lost (data-migration.md §10, V5(c));
+//!   and the search found is lost (data-migration.md §10, V5(c)). A space takes
+//!   the place of an iframe between two of its words, by the rule for all that
+//!   goes from a line (`kinds.rs`, "What goes from between two words");
 //! - **left as it is** otherwise: a provider's iframe that cannot be stored,
 //!   two iframes, an iframe with text in it, text beside the embed, an image,
 //!   a table or another wrapper inside it, an address that is no web address
@@ -531,7 +533,8 @@ struct Content {
     /// The same with [`FALLBACK`] among the elements.
     fallback_only: bool,
     /// The text it shows, white space collapsed, as the search text reads it
-    /// (`rich_text/search_text.rs`).
+    /// (`rich_text/search_text.rs`), and with a space where only an iframe
+    /// parted two words.
     text: String,
 }
 
@@ -548,6 +551,8 @@ impl Content {
             text: String::new(),
         };
         let mut text = String::new();
+        // Whether an iframe stands behind the text so far.
+        let mut framed = false;
         // The element whose content is passed over: no reader sees it.
         let mut passed: Option<NodeId> = None;
         for edge in dom::traverse(wrapper) {
@@ -562,8 +567,13 @@ impl Content {
                 continue;
             }
             if let Node::Text(words) = node.value() {
-                if opens {
+                if opens && let Some(first) = words.chars().next() {
+                    let parted = |last| kinds::takes_a_space(last, first);
+                    if framed && text.chars().next_back().is_some_and(parted) {
+                        text.push(' ');
+                    }
                     text.push_str(words);
+                    framed = false;
                 }
                 continue;
             }
@@ -583,6 +593,7 @@ impl Content {
                     content.boxes_only &= blank;
                     content.fallback_only &= blank;
                     content.iframes.push((node.id(), read_iframe(node, policy)));
+                    framed = true;
                     passed = Some(node.id());
                 }
                 Some(name) if DROPPED_CONTENT.contains(&name) => passed = Some(node.id()),
@@ -908,7 +919,7 @@ pub(super) mod tests {
 
     /// The normaliser as the import runs it over the body of a post, which may
     /// hold inline `data:` images.
-    fn imported(body: &str) -> Result<Normalised, NormaliseError> {
+    pub(in crate::domain::normalise) fn imported(body: &str) -> Result<Normalised, NormaliseError> {
         let folder = InlineImageFolder::new(ContentEntity::Posts, 91);
         normalise_with_images(body, &SANITIZER, InlineImages::PlannedIn(folder))
     }
@@ -1384,6 +1395,35 @@ pub(super) mod tests {
         }
     }
 
+    /// The wrapper's text is read out of its markup, so an iframe in it goes
+    /// here and never comes to N7. A browser showed a box there.
+    #[test]
+    fn a_frame_between_two_words_of_a_wrapper_leaves_a_space_in_the_link() {
+        for (shown, text) in [
+            ("alma<iframe></iframe>fa", "alma fa"),
+            (
+                r#"alma<iframe src="https://a.example/1"></iframe><b>fa</b>"#,
+                "alma fa",
+            ),
+            ("alma<iframe></iframe><iframe></iframe>fa", "alma fa"),
+            // Not at a mark, at the start or the end, or beside another gap.
+            ("alma<iframe></iframe>, (<iframe></iframe>fa)", "alma, (fa)"),
+            ("<iframe></iframe>alma<iframe></iframe>", "alma"),
+            ("alma <iframe></iframe>fa", "alma fa"),
+            ("alma<iframe></iframe><br>fa", "alma fa"),
+            // Nothing that a reader saw.
+            ("alma<script>x()</script>fa", "almafa"),
+        ] {
+            let body = format!(r#"<div data-oembed-url="https://a.example/1">{shown}</div>"#);
+            let link = format!(r#"<p><a href="https://a.example/1">{text}</a></p>"#);
+            assert_eq!(
+                converted(&body),
+                (link, vec![(Rule::OembedToLink, 1)]),
+                "{body}"
+            );
+        }
+    }
+
     #[test]
     fn a_bare_iframe_of_another_host_becomes_a_link() {
         const IFRAME: &str = r#"<iframe class="x" src=" https://player.example.org/1?a=1&amp;b=2" width="560"></iframe>"#;
@@ -1475,7 +1515,8 @@ pub(super) mod tests {
 
     /// What a step after N2 takes away wherever it stands: every row of "The
     /// words beside a link" in the module documentation that parts nothing, but
-    /// for an image or an embed that N5b moves.
+    /// for an image or an embed that N5b moves. A reader saw something of the
+    /// first [`SEEN`].
     const GOES: [&str; 10] = [
         PIXEL,
         "<img>",
@@ -1488,6 +1529,10 @@ pub(super) mod tests {
         "<script> s </script>",
         "<!-- c --><em></em>",
     ];
+
+    /// How many of [`GOES`] leave a space between two words of the body itself
+    /// (`kinds.rs`, "What goes from between two words").
+    const SEEN: usize = 8;
 
     /// The stored link to `address`.
     fn stored_link(address: &str) -> String {
@@ -1848,16 +1893,17 @@ pub(super) mod tests {
 
         // In a body without white space, the only spaces are the ones that
         // part an inserted address from a word or from another address, and
-        // no rule counts white space that the body never had. Without the
-        // removed elements in which a reader saw a gap: they leave a space
-        // between two words of the body too (`kinds.rs`, `part_words`).
+        // no rule counts white space that the body never had. Without what a
+        // reader saw of the things that go, and without a body in which N2 leaves
+        // an iframe for N7: they leave a space between two words of the body too
+        // (`kinds.rs`, `part_words`).
         #[test]
         fn a_space_is_written_only_to_part_an_address(
             raw in arb_line(
                 &BESIDE
                     .iter()
                     .copied()
-                    .filter(|piece| !["<button", "<svg"].iter().any(|gap| piece.starts_with(gap)))
+                    .filter(|piece| !GOES[..SEEN].contains(piece))
                     .collect::<Vec<_>>(),
             ),
         ) {
@@ -1866,6 +1912,10 @@ pub(super) mod tests {
             inserted_addresses(&raw, &out)?;
             for rule in [Rule::WhiteSpaceCollapsed, Rule::BlockWhiteSpaceRemoved] {
                 prop_assert_eq!(out.report.count(rule), 0, "{:?} -> {:?}", raw, out.html);
+            }
+            let iframes: usize = IFRAMES.iter().map(|iframe| raw.matches(iframe).count()).sum();
+            if out.report.count(Rule::IframeToLink) < iframes {
+                return Ok(());
             }
             // The text with a line feed at each `br` and at the edges of each
             // block.

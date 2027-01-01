@@ -28,10 +28,12 @@
 //!   (data-migration.md §10, V5(c)): the input and the expected file have
 //!   the same search text (ADR 0020 §2), which keeps every text node in
 //!   document order, separates blocks and collapses white space, so the
-//!   whitespace rule of N5b keeps it too. The one exception is the link of
-//!   N1 and N2: a wrapper that showed no text, or a bare iframe of another
+//!   whitespace rule of N5b keeps it too. There are two exceptions. The link
+//!   of N1 and N2: a wrapper that showed no text, or a bare iframe of another
 //!   service, becomes a link whose text is its address
-//!   ([`INSERTED_LINK_TEXT`]);
+//!   ([`INSERTED_LINK_TEXT`]). And two words that only a picture, a frame or a
+//!   control parted, which the search text reads as one: a space takes its
+//!   place ([`PARTED_WORDS`]);
 //! - N7's unplanned removals are exactly those of the fixtures listed in
 //!   [`UNPLANNED`]: a fixture whose removals a later step will plan, or
 //!   one whose removals no step plans, so that the import stops on it until
@@ -121,6 +123,11 @@ const UNPLANNED: &[(&str, &str)] = &[
         "no step plans them: the controls and the picture that stand between two words, which an \
          editor reviews before the import may drop them (N7-accept); the words stay two",
     ),
+    (
+        "n7-words-beside-refused-media",
+        "no step plans them: the pictures and the frames that content-v1 refuses and the controls \
+         that N7 unwraps, as for `n7-words-beside-what-goes`",
+    ),
 ];
 
 /// The fixtures in which N1 or N2 inserted an address as the text of its
@@ -147,6 +154,23 @@ const INSERTED_LINK_TEXT: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// The fixtures in which a picture, a frame or a control with nothing in it
+/// parted two words, with the words as the output has them: the search text of
+/// the input has none there (data-migration.md §7.4, "The words around a removed
+/// element"; research: DECISIONS R96 (D455)).
+const PARTED_WORDS: &[(&str, &[&str])] = &[(
+    "n7-words-beside-refused-media",
+    &[
+        "alma körte",
+        "szilva barack",
+        "egy kettő három",
+        "Május 2.",
+        "só bors.",
+        "név címke",
+        "kész 50% eddig",
+    ],
+)];
 
 /// Inputs that hold `\r\n` on purpose, for N0.
 const CRLF_INPUTS: &[&str] = &["n0-upper-case-markup", "n3-center-around-embed"];
@@ -226,17 +250,30 @@ fn text_with_line_breaks(html: &str) -> Vec<String> {
 
 /// Fails when a reader of `expected` reads another text than one of
 /// `input`, but for the addresses that N1 and N2 insert
-/// ([`INSERTED_LINK_TEXT`]; V5(c)).
+/// ([`INSERTED_LINK_TEXT`]) and the words that a box parted
+/// ([`PARTED_WORDS`]; V5(c)).
 fn assert_text_kept(name: &str, input: &str, expected: &str) {
-    let inserted = INSERTED_LINK_TEXT
+    let listed = |list: &[(&str, &'static [&'static str])]| {
+        list.iter()
+            .find_map(|(listed, texts)| (*listed == name).then_some(*texts))
+            .unwrap_or_default()
+    };
+    let without_addresses = listed(INSERTED_LINK_TEXT)
         .iter()
-        .find_map(|(listed, texts)| (*listed == name).then_some(*texts))
-        .unwrap_or_default();
+        .fold(html_to_search_text(expected), |text, address| {
+            text.replacen(address, "", 1)
+        });
+    let text = listed(PARTED_WORDS)
+        .iter()
+        .fold(without_addresses, |text, words| {
+            assert!(
+                text.contains(words),
+                "{name}: {words:?} are not in the output"
+            );
+            text.replacen(words, &words.replace(' ', ""), 1)
+        });
     assert_eq!(
-        inserted
-            .iter()
-            .fold(html_to_search_text(expected), |text, address| text
-                .replacen(address, "", 1)),
+        text,
         html_to_search_text(input),
         "{name}: the text a reader reads changed (V5(c))"
     );
@@ -1247,26 +1284,52 @@ fn n7_lists_what_no_step_plans() {
 }
 
 /// The space that keeps two words apart in the place of a removed element
-/// counts under no rule: N7 lists the element.
+/// counts under no rule: N7 lists the element, and N4 counts its image.
 #[test]
 fn the_space_in_the_place_of_a_removed_element_is_no_rule_hit() {
     let fixtures = fixtures();
     let sanitizer = sanitizer();
+    let unplanned = |name: &str| -> Vec<_> {
+        settle(&fixtures[name].0, &sanitizer)
+            .expect("a fixture settles")
+            .report
+            .unplanned_removals()
+            .map(|(removal, count)| (removal.to_string(), count))
+            .collect()
+    };
     let name = "n7-words-beside-what-goes";
     assert_eq!(
         all_hits(&fixtures, &sanitizer, name),
         [(Rule::ScriptRemoved, 1)]
     );
-    let unplanned: Vec<_> = normalise(&fixtures[name].0, &sanitizer)
-        .expect("a fixture settles")
-        .report
-        .unplanned_removals()
-        .map(|(removal, count)| (removal.to_string(), count))
-        .collect();
     assert_eq!(
-        unplanned,
+        unplanned(name),
         [("button", 3), ("list", 1), ("select", 1), ("svg", 1)]
             .map(|(element, count)| (format!("element_removed {element}"), count))
+    );
+    let name = "n7-words-beside-refused-media";
+    assert_eq!(
+        all_hits(&fixtures, &sanitizer, name),
+        [
+            (Rule::InlinePixelRemoved, 1),
+            // The link around a refused picture, which N7 gave its locked
+            // markup in the pass before.
+            (Rule::EmptyLinkDropped, 1),
+            (Rule::LockedMarkupAdded, 1),
+        ]
+    );
+    assert_eq!(
+        unplanned(name),
+        [
+            ("element_unwrapped input", 4),
+            ("element_unwrapped progress", 1),
+            ("image_src_rejected img[src]", 2),
+            ("embed_src_rejected iframe[src]", 1),
+            ("iframe_content_removed iframe", 1),
+            ("image_without_src_removed img", 5),
+            ("iframe_without_src_removed iframe", 3),
+        ]
+        .map(|(removal, count)| (removal.to_owned(), count))
     );
 }
 

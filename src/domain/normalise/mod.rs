@@ -62,9 +62,9 @@
 //!   import unless the editors accept it (`N7-accept`,
 //!   `domain::import_mysql::n7_review`); it also reads the elements that
 //!   N5b took out of the body whole (`dom::set_aside`), so that their
-//!   attributes are reported too. Where an element that it removes with its
-//!   content alone parted two words, a space has taken its place before N5b's
-//!   table rules (`kinds.rs`, "An element that N7 removes with its content");
+//!   attributes are reported too. Where something that it or N4 takes away
+//!   alone parted two words, a space has taken its place before N5b's table
+//!   rules (`kinds.rs`, "What goes from between two words");
 //! - **N8** (`dom.rs`): html5ever's serialisation, which leaves only
 //!   `&amp; &lt; &gt; &nbsp;` and, in attributes, `&quot;` as references.
 //!
@@ -529,7 +529,7 @@ fn apply_rules_and_extract(
     // N4 before N5b, which then places an extracted image like any other,
     // and before N7, whose size limit a body with a photograph in it would
     // pass (`inline_images.rs`).
-    extraction
+    let behind_pixels = extraction
         .extract(html, report)
         .map_err(NormaliseError::InlineImage)?;
     // After N3, which reads a paragraph's `align`, counts `h5` and `h6`
@@ -549,12 +549,11 @@ fn apply_rules_and_extract(
     // have taken away or moved what stood between the two (`embeds.rs`, "The
     // words beside a link").
     embeds::part_links(html, &links);
-    // And the space between two words of the body itself, where a reader saw a
-    // gap in an element that N7 removes with its content (`kinds.rs`, "An
-    // element that N7 removes with its content"). At the same point, for the
-    // same reason, and before N5b's structure rules, which settle the marks
-    // around the space.
-    let spaces = kinds::part_words(html);
+    // And the space between two words of the body itself, where a reader saw
+    // something that N4 has taken away or N7 will (`kinds.rs`, "What goes from
+    // between two words"). At the same point, for the same reason, and before
+    // N5b's structure rules, which settle the marks around the space.
+    let spaces = kinds::part_words(html, &behind_pixels);
     // N5b's table rules, once no cell holds a medium any more, and then its
     // structure rules, which find the paragraphs that the media and the
     // captions left, and the marks that they emptied (D147).
@@ -618,7 +617,7 @@ pub(in crate::domain) mod testing {
 
     pub(in crate::domain) use super::{
         embeds::tests::arb_embeds,
-        shapes::tests::{arb_removed, arb_soup},
+        shapes::tests::{SHOWN, arb_removed, arb_soup},
         tests::{SANITIZER, arb_legacy},
     };
 }
