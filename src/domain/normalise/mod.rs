@@ -628,6 +628,9 @@ mod tests {
     use super::shapes::tests::{arb_legacy_soup, words_stay};
     use super::*;
     use crate::domain::rich_text::SanitizePolicy;
+    use crate::domain::rich_text::css::declarations::tests::{
+        BRACKETS, LEVELS, nested as nested_value,
+    };
     use crate::domain::rich_text::integrity::ContentEntity;
     use crate::domain::rich_text::search_text::html_to_search_text;
     use proptest::prelude::*;
@@ -704,6 +707,53 @@ mod tests {
             ),
             "<p style=\"text-align: justify\">Szöveg<br>második sor</p>"
         );
+    }
+
+    #[test]
+    fn a_deeply_nested_style_is_read_like_any_other_bad_value() {
+        // The rules that read a style cut it into its declarations and hand
+        // each to the sanitiser's reader, and neither enters a nested block, so
+        // the depth of the brackets changes nothing, also beyond the limit of
+        // the CSS parser: the body, the counted rules and what the editors
+        // review are those of a value with one bracket.
+        let bodies: &[fn(&str) -> String] = &[
+            |value| format!(r#"<p align="center" style="color: {value}">szöveg</p>"#),
+            |value| format!(r#"<h2 style="font-style: italic; text-align: {value}">szöveg</h2>"#),
+            |value| {
+                format!(
+                    r#"<center><p style="text-align: {value}"><b style="color: red; font-size: {value}">szöveg</b></p></center>"#
+                )
+            },
+            |value| {
+                format!(
+                    r#"<p>szöveg <img src="/storage/uploads/a.jpg" alt="kép" style="float: left; width: {value}"></p>"#
+                )
+            },
+            |value| {
+                format!(
+                    r#"<table width="300" style="width: {value}"><tr><td width="40" style="height: 20px; border: {value}">szöveg</td></tr></table>"#
+                )
+            },
+            |value| {
+                format!(
+                    r#"<p><iframe src="https://www.youtube.com/embed/AbCdEfGhIjK" style="width: {value}"></iframe></p>"#
+                )
+            },
+        ];
+        for body in bodies {
+            // Closed, and left open.
+            for closed in [true, false] {
+                let expected = run(&body(if closed { "(1)" } else { "(1" }));
+                let html = &expected.as_ref().expect("a body that settles").html;
+                assert!(!html.contains('('), "{html}");
+                for (open, close) in BRACKETS {
+                    for &levels in LEVELS {
+                        let value = nested_value(open, if closed { close } else { "" }, levels);
+                        assert_eq!(run(&body(&value)), expected, "{levels} times {open}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

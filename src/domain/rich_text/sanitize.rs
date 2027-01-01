@@ -1,4 +1,4 @@
-//! The [`Sanitizer`]: ammonia 4.2.7 configured from the content-v1 tables,
+//! The [`Sanitizer`]: ammonia 4.2.9 configured from the content-v1 tables,
 //! the structural pass, the fixed-point loop around both, the
 //! [`SanitizedHtml`] type, and the removal report of each run (editor.md
 //! §7.2, §7.5, ADR 0013 §5).
@@ -425,7 +425,7 @@ fn fixed_point(
 }
 
 /// The ammonia builder for content-v1 (the sketch of editor.md §7.2, pinned
-/// against ammonia 4.2.7): [`allow_list`] plus the attribute filter.
+/// against ammonia 4.2.9): [`allow_list`] plus the attribute filter.
 fn builder(policy: Arc<SanitizePolicy>) -> Builder<'static> {
     let mut builder = allow_list();
     builder.attribute_filter(move |element, attribute, value| {
@@ -983,6 +983,62 @@ mod tests {
             let input = format!(r#"<math><set {name}="https://example.org/">x</set></math>"#);
             assert_eq!(link_admitted.clean(&input).to_string(), input);
         }
+    }
+
+    #[test]
+    fn a_deeply_nested_style_leaves_nothing_and_the_text_stays() {
+        // The shape of RUSTSEC-2026-0756, fixed in ammonia 4.2.9: ammonia's own
+        // style filter did not expect the error that cssparser gives for more
+        // than 75 nested blocks. content-v1 never enables that filter (see the
+        // module documentation), and its own reader enters no nested block
+        // (`css::declarations`), so such a style is a bad value like any other:
+        // it goes, and the text stays (editor.md §7.3, §7.4).
+        let deep =
+            |levels: usize| format!("width: {}1px{}", "calc(".repeat(levels), ")".repeat(levels));
+        for levels in [75, 76, 5_000] {
+            let input = format!(
+                r#"<p>előtte <span style="{}">szöveg</span></p>"#,
+                deep(levels)
+            );
+            let expected = "<p>előtte <span>szöveg</span></p>";
+            assert_eq!(ammonia(&input), expected, "{levels} levels");
+            let result = sanitizer().sanitize(&input).expect("small input");
+            assert_eq!(result.html.as_str(), expected, "{levels} levels");
+            let entries: Vec<_> = result
+                .report
+                .entries()
+                .map(|(removal, count)| (removal.rule, removal.element.as_str(), count))
+                .collect();
+            assert_eq!(
+                entries,
+                [(RemovalRule::StyleRejected, "span", 1)],
+                "{levels} levels"
+            );
+        }
+        // ammonia's own fix, which no test through content-v1 can see: with its
+        // style filter enabled, ammonia empties a style that nests deeper than
+        // the limit. This fails if the pin ever moves back to a version without
+        // the fix (editor.md §13.6, "Pinned ammonia behaviour").
+        let mut filtered = Builder::default();
+        filtered
+            .add_generic_attributes(["style"])
+            .filter_style_properties(HashSet::from(["width"]));
+        let filter = |levels: usize| {
+            let input = format!(r#"<p style="{}">szöveg</p>"#, deep(levels));
+            filtered.clean(&input).to_string()
+        };
+        for levels in [76, 5_000] {
+            assert_eq!(
+                filter(levels),
+                r#"<p style="">szöveg</p>"#,
+                "{levels} levels"
+            );
+        }
+        // The control for that: at the limit the same configuration keeps the
+        // style, so the loop above saw the limit, not a property or a function
+        // that the filter does not admit.
+        let kept = deep(75).replace(": ", ":");
+        assert_eq!(filter(75), format!(r#"<p style="{kept}">szöveg</p>"#));
     }
 
     #[test]

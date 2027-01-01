@@ -772,6 +772,7 @@ fn embed_errors(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::rich_text::css::declarations::tests::{BRACKETS, LEVELS, nested};
     use crate::domain::rich_text::{Sanitized, Sanitizer, Violation};
     use proptest::prelude::*;
     use std::fmt::Write as _;
@@ -1398,6 +1399,37 @@ mod tests {
         assert_eq!(respelt.html.as_str(), "<p>a<br>b</p>");
         assert!(respelt.changed);
         assert!(respelt.report.is_empty(), "{:?}", respelt.report);
+    }
+
+    #[test]
+    fn an_admin_write_loses_a_deeply_nested_style_like_any_other_bad_value() {
+        // A bad value in a style is dropped, and the body is saved without it
+        // (editor.md §3.3). That holds however deep the brackets of the value
+        // nest, also beyond the limit of the CSS parser.
+        let body = |value: &str| {
+            format!(
+                r#"<p style="color: {value}">egy</p><p style="text-align: center; color: {value}">kettő</p>"#
+            )
+        };
+        let accepted = |value: &str| match admin_write(&body(value)) {
+            AdminWrite::Accepted(accepted) => accepted,
+            refused => panic!("{refused:?}"),
+        };
+        let other = accepted("var(--x)");
+        assert_eq!(
+            other.html.as_str(),
+            r#"<p>egy</p><p style="text-align: center">kettő</p>"#
+        );
+        assert!(other.changed);
+        for (open, close) in BRACKETS {
+            for &levels in LEVELS {
+                // Closed, and left open.
+                for close in [*close, ""] {
+                    let value = nested(open, close, levels);
+                    assert_eq!(accepted(&value), other, "{levels} times {open}");
+                }
+            }
+        }
     }
 
     #[test]
