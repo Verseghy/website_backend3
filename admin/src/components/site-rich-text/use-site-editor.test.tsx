@@ -8,10 +8,13 @@
  * even when it is empty; a save keeps the document while the new version is
  * read; the loss of each load is measured; and only typing in the text waits
  * before the form gets it, never past anything else that happens on the page
- * and never lost to a new stored body, an undo during a save included. While
- * the form is closed the document takes no change and no file.
+ * and never lost to a new stored body, an undo during a save included. A
+ * change that comes between a render and its effects keeps the document, the
+ * cursor and the undo steps as they are. While the form is closed the document
+ * takes no change and no file.
  */
 import type { Editor } from "@tiptap/core"
+import { undoDepth } from "@tiptap/pm/history"
 import { EditorContent } from "@tiptap/react"
 import { act, fireEvent, render } from "@testing-library/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
@@ -78,6 +81,15 @@ interface Mounted {
     },
     rendered?: () => void
   ) => void
+  /**
+   * Runs `rendered` once, right after the first render whose form value is
+   * `value`, before that render's effects: where a key may come in a browser,
+   * which runs them only when it has nothing more urgent to do.
+   */
+  readonly onceRendered: (
+    value: string | undefined,
+    rendered: () => void
+  ) => void
 }
 
 /**
@@ -121,6 +133,8 @@ function mountEditor(
     closed: false,
   }
   let afterRender: (() => void) | undefined
+  let awaited:
+    { readonly value: string | undefined; readonly run: () => void } | undefined
 
   function Page() {
     const [state, setState] = useState(current)
@@ -147,6 +161,11 @@ function mountEditor(
       const run = afterRender
       afterRender = undefined
       run?.()
+      if (awaited !== undefined && awaited.value === state.value) {
+        const { run: runOnce } = awaited
+        awaited = undefined
+        runOnce()
+      }
     })
     useEffect(() => {
       editor = result.editor
@@ -171,6 +190,9 @@ function mountEditor(
       current = { ...current, ...next }
       afterRender = rendered
       act(() => update(current))
+    },
+    onceRendered: (awaitedValue, run) => {
+      awaited = { value: awaitedValue, run }
     },
   }
 }
@@ -614,6 +636,105 @@ describe("what waits before the form gets it", () => {
     })
     expect(storedHtmlOf(page.editor())).toBe("<p>Régi hír</p>")
     expect(page.value()).toBe("<p>Régi hír</p>")
+  })
+})
+
+describe("a change between a render and its effects", () => {
+  /** The stored body with `text` at the start of its heading. */
+  const typed = (text: string) => STORED.replace("<h2>", `<h2>${text}`)
+
+  /** What a person would notice of the editor, beside the text. */
+  const place = (page: Mounted) => {
+    const { selection } = page.editor().state
+    return {
+      html: storedHtmlOf(page.editor()),
+      cursor: [selection.from, selection.to],
+      undo: undoDepth(page.editor().state) > 0,
+    }
+  }
+
+  /** Writes a text at the cursor, as a key does. */
+  const type = (page: Mounted, text: string) => {
+    page.editor().commands.insertContent(text)
+  }
+
+  /** Mounts the editor over {@link STORED}, the cursor before the heading. */
+  function mountAtStart(): Mounted {
+    const page = mountEditor(STORED)
+    act(() => {
+      page.editor().commands.setTextSelection(1)
+    })
+    return page
+  }
+
+  it("goes on at the cursor when the form still shows the letter before", () => {
+    const page = mountAtStart()
+    page.onceRendered(typed("a"), () => type(page, "b"))
+    act(() => type(page, "a"))
+    expect(place(page)).toEqual({
+      html: typed("ab"),
+      cursor: [3, 3],
+      undo: true,
+    })
+    expect(page.changes).toEqual([typed("a"), typed("ab")])
+    expect(page.value()).toBe(typed("ab"))
+  })
+
+  it("loses no letter when one comes at each render", () => {
+    // The old letter's body, loaded again, took the cursor to the end of the
+    // table, and the next letter with it.
+    const page = mountAtStart()
+    page.onceRendered(typed("a"), () => {
+      page.onceRendered(typed("ab"), () => type(page, "c"))
+      type(page, "b")
+    })
+    act(() => type(page, "a"))
+    expect(place(page)).toEqual({
+      html: typed("abc"),
+      cursor: [4, 4],
+      undo: true,
+    })
+    expect(page.value()).toBe(typed("abc"))
+  })
+
+  it("stays at the stored body when the change before is taken back then", () => {
+    const page = mountAtStart()
+    page.onceRendered(typed("a"), () => {
+      page.editor().commands.deleteRange({ from: 1, to: 2 })
+    })
+    act(() => type(page, "a"))
+    expect(place(page)).toEqual({ html: STORED, cursor: [1, 1], undo: true })
+    expect(page.changes).toEqual([typed("a"), undefined])
+    expect(page.value()).toBeUndefined()
+  })
+
+  it.each([
+    ["the sent body", typed("a")],
+    ["another body than the sent one", "<p>Más</p>"],
+  ])(
+    "keeps what is typed when the page shows that a save stored %s",
+    (_name, stored) => {
+      const page = mountAtStart()
+      act(() => type(page, "a"))
+      page.set({ value: undefined, stored }, () => type(page, "b"))
+      expect(place(page)).toEqual({
+        html: typed("ab"),
+        cursor: [3, 3],
+        undo: true,
+      })
+      expect(page.value()).toBe(typed("ab"))
+    }
+  )
+
+  it("still loads a version after it", () => {
+    const page = mountAtStart()
+    page.onceRendered(typed("a"), () => type(page, "b"))
+    act(() => type(page, "a"))
+    // The body that the form held a moment ago, now as a version's.
+    page.set({ value: typed("a") })
+    expect(storedHtmlOf(page.editor())).toBe(typed("a"))
+    page.set({ value: undefined })
+    expect(storedHtmlOf(page.editor())).toBe(STORED)
   })
 })
 

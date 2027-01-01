@@ -10,7 +10,10 @@
  * - **Loads** through `loadDocument` (the one way a body enters an editor),
  *   only when the body to show differs from `lastSeen`, the last body that
  *   the editor loaded or sent to the form, so the form's echo of an edit
- *   never reloads the document under the cursor.
+ *   never reloads the document under the cursor. React runs the effect that
+ *   loads only some time after the render, and a key may come between the
+ *   two: the render's value is then an earlier echo, which the effect knows
+ *   by the form having been sent a newer one since, and leaves alone.
  * - **Sends** `toStoredHtml` of the document after an edit, and `undefined`
  *   when the document is the stored body's own canonical form again, so the
  *   form holds a body only while it differs from the stored one: a save of
@@ -452,9 +455,20 @@ export function useSiteEditor(options: SiteEditorOptions): SiteEditor {
     if (editor === null || editor.isDestroyed) {
       return
     }
+    // The editor has sent the form a newer value since this render: a key, or
+    // a click that sent what waited, came before this effect. So the value
+    // here is what the form held before that change, and never a body to load:
+    // loading it put the cursor at the end of the text, where the next letters
+    // then went, and took the undo steps away. The render with the newer value
+    // is on its way, and this effect comes again with it. A stored body that
+    // came with this render was typed over, as one that finds a change waiting
+    // below.
+    if (latest.current.value !== value) {
+      return
+    }
     // A change waits only over a body that the form holds, so the form has
     // let that one go since.
-    if (latest.current.value === undefined) {
+    if (value === undefined) {
       if (stored === undefined) {
         // For a newer version, whose body is read now („Újabb változat
         // betöltése”): what was typed goes with the rest of the form.
