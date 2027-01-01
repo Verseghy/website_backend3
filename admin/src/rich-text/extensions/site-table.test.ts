@@ -579,6 +579,61 @@ describe("tables in an editor", () => {
     expect(rows).toBe(2)
   })
 
+  it.each([
+    [
+      "a header row",
+      "<tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr>",
+    ],
+    [
+      "a cell that reaches the last row from above",
+      '<tr><td>a</td><td rowspan="2">b</td></tr><tr><td>c</td></tr>',
+    ],
+    [
+      "wide cells",
+      '<tr><td colspan="2">a</td></tr><tr><td>b</td><td>c</td></tr><tr><td colspan="2">d</td></tr>',
+    ],
+    [
+      "a last row without a cell of its own",
+      '<tr><td rowspan="2">a</td><td rowspan="2">b</td></tr><tr></tr>',
+    ],
+  ])(
+    "add a row for a Tab in the last cell only, in a table with %s",
+    (_name, rows) => {
+      const live = create(`<table>${rows}</table>`)
+      const texts: number[] = []
+      live.state.doc.descendants((node, position) => {
+        if (node.isText) {
+          texts.push(position)
+        }
+        return true
+      })
+      const before = live.state.doc
+      for (const [index, position] of texts.entries()) {
+        live.commands.setTextSelection(position + 1)
+        expect(pressTab(live)).toBe(true)
+        const { $from } = live.state.selection
+        if (index < texts.length - 1) {
+          expect(live.state.doc.eq(before)).toBe(true)
+          expect($from.pos).toBe(texts[index + 1])
+        } else {
+          const table = live.state.doc.firstChild!
+          expect(table.childCount).toBe(before.firstChild!.childCount + 1)
+          expect($from.index(1)).toBe(table.childCount - 1)
+          expect($from.index(2)).toBe(0)
+        }
+      }
+    }
+  )
+
+  it("add no row for a Tab outside the table", () => {
+    const live = create("<table><tr><td>a</td></tr></table><p>b</p>")
+    const before = live.state.doc
+    live.commands.setTextSelection(before.content.size - 1)
+    expect(live.state.selection.$from.parent.textContent).toBe("b")
+    expect(pressTab(live)).toBe(false)
+    expect(live.state.doc.eq(before)).toBe(true)
+  })
+
   /** Selects the cells between two of the only table, by their numbers. */
   function selectCells(live: Editor, anchor: number, head: number) {
     const cells: number[] = []
