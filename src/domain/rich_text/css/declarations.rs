@@ -293,9 +293,34 @@ fn number_prefix(token: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::domain) mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// What nests in a value: a bracket or a function with what closes it.
+    /// The last one mixes the three kinds of bracket.
+    pub(in crate::domain) const BRACKETS: &[(&str, &str)] = &[
+        ("(", ")"),
+        ("[", "]"),
+        ("{", "}"),
+        ("calc(", ")"),
+        ("rgb(", ")"),
+        ("rgba(", ")"),
+        ("url(", ")"),
+        ("var(", ")"),
+        ("image-set(", ")"),
+        ("([{", "}])"),
+    ];
+
+    /// Levels of nesting below, at and beyond 75, the most nested blocks that
+    /// cssparser 0.38 enters (`Parser::parse_nested_block`).
+    pub(in crate::domain) const LEVELS: &[usize] = &[2, 74, 75, 76, 200, 5_000];
+
+    /// `1` inside `levels` times `open`, closed as often with `close`. An
+    /// empty `close` leaves every bracket open.
+    pub(in crate::domain) fn nested(open: &str, close: &str, levels: usize) -> String {
+        format!("{}1{}", open.repeat(levels), close.repeat(levels))
+    }
 
     fn names(style: &str) -> Vec<String> {
         read(style).read.into_iter().map(|d| d.name).collect()
@@ -408,6 +433,45 @@ mod tests {
                         && d.name != "font-family"),
                 "{style}: {declarations:?}"
             );
+        }
+    }
+
+    #[test]
+    fn nested_brackets_are_unreadable_at_any_depth() {
+        // The reader enters no block but the one of a top-level `rgb()` or
+        // `rgba()`, so it never gets near cssparser's limit, and cssparser
+        // skips a block that nobody enters without counting its levels.
+        for (open, close) in BRACKETS {
+            for &levels in LEVELS {
+                let value = nested(open, close, levels);
+                let declarations = read(&format!("color: red; width: {value}; height: 2px"));
+                assert_eq!(declarations.unreadable, 1, "{levels} times {open}");
+                assert_eq!(
+                    declarations
+                        .read
+                        .iter()
+                        .map(|d| d.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["color", "height"],
+                    "{levels} times {open}"
+                );
+                assert_eq!(read_value(&value), None, "{levels} times {open}");
+                // Where a name belongs.
+                let declarations = read(&format!("{value}; height: 2px"));
+                assert_eq!(
+                    (declarations.read.len(), declarations.unreadable),
+                    (1, 1),
+                    "{levels} times {open}"
+                );
+                // Left open, the block swallows the rest of the attribute.
+                let value = nested(open, "", levels);
+                let declarations = read(&format!("color: red; width: {value}; height: 2px"));
+                assert_eq!(
+                    (declarations.read.len(), declarations.unreadable),
+                    (1, 1),
+                    "{levels} times {open}, left open"
+                );
+            }
         }
     }
 
