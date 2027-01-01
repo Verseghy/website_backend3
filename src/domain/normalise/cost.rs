@@ -341,6 +341,33 @@ fn the_space_of_many_emptied_marks_stays_in_one_clean_up() {
 }
 
 #[test]
+fn many_images_between_words_leave_their_spaces_in_one_walk() {
+    // N5b notes the texts behind all its media in one walk before it moves the
+    // first (`image_layout.rs`, "Cost"). A look for the words beside each image
+    // would pass its emptied marks again, most of all where no word follows.
+    assert_linear(
+        |pieces| format!("<h2>{}x</h2>", format!("x{IMAGE}").repeat(pieces)),
+        |raw, pieces| {
+            let images = IMAGE_PARAGRAPH.repeat(pieces);
+            let words = "x ".repeat(pieces);
+            assert_eq!(whole(raw).html, format!("{images}<h2>{words}x</h2>"));
+        },
+    );
+    for (word, space) in [("b", " "), ("", "")] {
+        assert_linear(
+            |pieces| {
+                let marks = format!("<b><i>{IMAGE}</i></b>").repeat(pieces);
+                format!("<h2>a{marks}{word}</h2>")
+            },
+            |raw, pieces| {
+                let images = IMAGE_PARAGRAPH.repeat(pieces);
+                assert_eq!(whole(raw).html, format!("{images}<h2>a{space}{word}</h2>"));
+            },
+        );
+    }
+}
+
+#[test]
 fn many_legacy_embeds_are_read_and_placed_once() {
     // One walk finds the wrappers, one reads each of them and one finds the
     // bare iframes, where each link made of one looks at the words up to its

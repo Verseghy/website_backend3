@@ -18,9 +18,9 @@
 //! - **the text**: no word is lost, added, joined with another or split
 //!   (V5(c)). The search text tells the words apart, with the list of block
 //!   elements that the rules use too (`BLOCK_ELEMENTS`), which has tests of
-//!   its own (`search_text.rs`). What the import takes from a line of words
-//!   has a property of its own, which knows of each such element whether it
-//!   parted two words (`REMOVED`);
+//!   its own (`search_text.rs`). What the import takes from a line of words, or
+//!   moves out of it, has a property of its own, which knows of each such
+//!   element whether it parted two words (`REMOVED`, `KEPT`);
 //! - **the end**: normalising the output again changes nothing (P4);
 //! - **the counts**: a body whose DOM changed has a rule hit or an unplanned
 //!   removal (V5(b));
@@ -40,7 +40,7 @@ pub(super) mod tests {
     use super::super::tests::SANITIZER;
     use super::super::*;
     use crate::domain::rich_text::RemovalRule;
-    use crate::domain::rich_text::search_text::html_to_search_text;
+    use crate::domain::rich_text::search_text::{BLOCK_ELEMENTS, html_to_search_text};
 
     /// The blocks of content-v1 (editor.md §3.2).
     const BLOCKS: [&str; 15] = [
@@ -281,11 +281,12 @@ pub(super) mod tests {
     /// Fails unless `out`, the normaliser's output for `raw`, shows the text of
     /// `raw`: the same characters in the same order, and no two words as one.
     /// It shows no word as two either, but in two confirmed cases: an image or
-    /// an embed splits the line that it stands in, and N3 gives a paragraph to
-    /// the part of a line in front of an embed or of a mark that holds a block
-    /// (data-migration.md §7.4). And in one that nobody confirmed: an image or
-    /// an embed in a mark of loose text, outside every paragraph, moves in front
-    /// of the mark, into the word that runs into it (`alma<strong>fa<img>`).
+    /// an embed splits the line that it stands in or leaves a space there, and N3
+    /// gives a paragraph to the part of a line in front of an embed or of a mark
+    /// that holds a block (data-migration.md §7.4). And in one that nobody
+    /// confirmed: an image or an embed in a mark of loose text, outside every
+    /// paragraph, moves in front of the mark, into the word that runs into it
+    /// (`alma<strong>fa<img>`).
     /// This check leaves out every body with one of the three elements; V5 (c)
     /// tells the cases apart, and refuses the last
     /// (`import_mysql::body_checks`, data-migration.md §10). It is not for a
@@ -423,15 +424,18 @@ pub(super) mod tests {
         prop::collection::vec(one, 1..4).prop_map(|pieces| pieces.concat())
     }
 
-    /// What [`arb_removed`] writes for an element that leaves a space
-    /// only where no mark stands in its way ([`words_read`]): a character that
-    /// no body here holds.
+    /// What [`arb_removed`] writes for a control that leaves a space only where no
+    /// mark stands in its way ([`words_read`]): a character that no body here
+    /// holds.
     pub(in crate::domain) const SHOWN: &str = "\u{e000}";
+
+    /// The same for an image or an iframe, which V5 (c) tells from a control.
+    pub(in crate::domain) const PICTURE: &str = "\u{e002}";
 
     /// What the import takes from a line, one of each kind of `kinds.rs` ("What
     /// goes from between two words"), and what takes the place of each: a space,
-    /// [`SHOWN`], or nothing. None holds a character that a reader sees
-    /// ([`REMOVED_WITH_A_TEXT`]).
+    /// [`SHOWN`], [`PICTURE`], or nothing. None holds a character that a reader
+    /// sees ([`REMOVED_WITH_A_TEXT`]).
     #[rustfmt::skip]
     const REMOVED: &[(&str, &str)] = &[
         // White space, a line break or a block, which the search text sees too.
@@ -450,16 +454,16 @@ pub(super) mod tests {
         ("<math><mi><button></button></mi></math>", SHOWN),
         // An image that content-v1 refuses, alone, in a link and inside another
         // element, and the one of 1×1 px that N4 removes.
-        (r#"<img src="https://example.org/a.jpg">"#, SHOWN), ("<img>", SHOWN),
-        (r#"<a href="/x"><img src="https://example.org/a.jpg"></a>"#, SHOWN),
-        ("<list><img></list>", SHOWN),
-        (r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAAA==">"#, SHOWN),
-        (r#"<list><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></list>"#, SHOWN),
+        (r#"<img src="https://example.org/a.jpg">"#, PICTURE), ("<img>", PICTURE),
+        (r#"<a href="/x"><img src="https://example.org/a.jpg"></a>"#, PICTURE),
+        ("<list><img></list>", PICTURE),
+        (r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAAA==">"#, PICTURE),
+        (r#"<list><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></list>"#, PICTURE),
         (r#"<list><p><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></p></list>"#, " "),
         // An iframe without an address, with one that the editor does not read,
         // and with a text that no browser shows.
-        ("<iframe></iframe>", SHOWN), ("<iframe> </iframe>", SHOWN),
-        (r#"<iframe src="https://www.youtube.com/embed/rovid"></iframe>"#, SHOWN),
+        ("<iframe></iframe>", PICTURE), ("<iframe> </iframe>", PICTURE),
+        (r#"<iframe src="https://www.youtube.com/embed/rovid"></iframe>"#, PICTURE),
         // A control that N7 unwraps, and one that no browser shows.
         ("<input>", SHOWN), (r#"<input type="checkbox">"#, SHOWN),
         ("<progress></progress>", SHOWN), ("<meter></meter>", SHOWN),
@@ -481,12 +485,81 @@ pub(super) mod tests {
         ("<list>x</list>", SHOWN),
     ];
 
+    /// Images and embeds that stay in the body, and that N5b takes from their
+    /// place in a line ([`with_places`]).
+    #[rustfmt::skip]
+    const KEPT: &[&str] = &[
+        r#"<img src="/storage/uploads/a.jpg" alt="a">"#,
+        r#"<img src="data:image/gif;base64,R0lGODlhAgABAAAAAA==" alt="a">"#,
+        r#"<iframe src="https://www.youtube.com/embed/AbCdEfGhIjK"></iframe>"#,
+        r#"<iframe src="https://padlet.com/embed/proba"></iframe>"#,
+    ];
+
+    /// Whether an image or an iframe stands in an inline element of loose text, at
+    /// the top level of `raw`. N5b moves one that stays in front of that element,
+    /// into the word that runs into it ([`words_stay`]).
+    ///
+    /// The parsed body tells, not its tags: the text behind `<p><xml><p></p></xml>`
+    /// is loose, because the parser ends the first paragraph at the second.
+    pub(in crate::domain) fn has_a_medium_in_a_loose_mark(raw: &str) -> bool {
+        let is_medium =
+            |element: ElementRef<'_>| matches!(element.value().name(), "img" | "iframe");
+        Html::parse_fragment(raw)
+            .root_element()
+            .child_elements()
+            .filter(|element| !BLOCK_ELEMENTS.contains(&element.value().name()))
+            .filter(|element| !is_medium(*element))
+            .any(|mark| mark.descendent_elements().any(is_medium))
+    }
+
+    /// `read` with what takes the place of each of [`KEPT`] in it: a space, for the
+    /// end of a line, where one splits its paragraph, and [`PICTURE`] where one moves
+    /// in front of the block. The parser tells them apart: one that splits stands
+    /// right in a paragraph at the top level, in loose text there, which N5b gives a
+    /// paragraph, or in a `center` there, whose text N3 gives one.
+    ///
+    /// - `raw`: the body as the import gets it, with none of [`KEPT`] in a mark of
+    ///   loose text ([`has_a_medium_in_a_loose_mark`]). Only this one shows where
+    ///   they stand: an element of [`REMOVED`] may end a paragraph or a link, which
+    ///   stays open in `read`.
+    /// - `read`: the same body with what takes the place of everything else.
+    fn with_places(raw: &str, read: &str) -> String {
+        let html = Html::parse_fragment(raw);
+        let root = *html.root_element();
+        let is_kept = |element: &ElementRef<'_>| {
+            element.attr("src").is_some_and(|src| {
+                let src = format!(r#"src="{src}""#);
+                KEPT.iter().any(|kept| kept.contains(&src))
+            })
+        };
+        let mut places = String::new();
+        let mut rest = read;
+        for medium in html.root_element().descendent_elements().filter(is_kept) {
+            let (at, kept) = KEPT
+                .iter()
+                .filter_map(|kept| Some((rest.find(kept)?, kept)))
+                .min()
+                .expect("the body holds each element as it was written");
+            let line = medium.parent().expect("a medium stands in a block");
+            let splits = line == root
+                || (matches!(name(line), Some("p" | "center")) && line.parent() == Some(root));
+            places.push_str(&rest[..at]);
+            places.push_str(if splits { " " } else { PICTURE });
+            rest = &rest[at + kept.len()..];
+        }
+        assert!(
+            !KEPT.iter().any(|kept| rest.contains(kept)),
+            "{raw}: {rest}"
+        );
+        places + rest
+    }
+
     /// The words that a reader saw in the second body of [`arb_removed`], whose
     /// only marks are `.`, `,` and `(`.
     ///
     /// - `read`: that body.
     fn words_read(read: &str) -> String {
-        let text = html_to_search_text(read);
+        let text = html_to_search_text(read).replace(PICTURE, SHOWN);
         let mut words = String::new();
         for part in text.split(SHOWN).filter(|part| !part.is_empty()) {
             if !words.ends_with('(') && !part.starts_with(['.', ',']) {
@@ -497,14 +570,57 @@ pub(super) mod tests {
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// One or two blocks of words with the elements of [`REMOVED`] among them,
-    /// as a pair: the body, and the same body with what takes the place of
-    /// each such element ([`words_read`]).
+    /// A block of [`arb_removed`]: its start and end tags, and the pieces of its
+    /// line, each with what takes its place.
+    type Filled = (
+        (&'static str, &'static str),
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// The two bodies of [`arb_removed`] for `blocks`. None of [`KEPT`] is in them
+    /// where one of them would stand in a mark of loose text.
+    fn bodies_of(blocks: &[Filled]) -> (String, String) {
+        let written = |with_kept: bool| {
+            let (mut raw, mut read) = (String::new(), String::new());
+            for ((open, close), line) in blocks {
+                let parts_a_centre = |piece: &str| {
+                    let parts = ["<p>", "<div>", "<li>", "<h2>", "<iframe"];
+                    *open == "<center>" && parts.iter().any(|part| piece.contains(part))
+                };
+                for body in [&mut raw, &mut read] {
+                    body.push_str(open);
+                }
+                for &(piece, left) in line {
+                    if !parts_a_centre(piece) && (with_kept || !KEPT.contains(&piece)) {
+                        raw.push_str(piece);
+                        read.push_str(left);
+                    }
+                }
+                for body in [&mut raw, &mut read] {
+                    body.push_str(close);
+                }
+            }
+            (raw, read)
+        };
+        let (mut raw, mut read) = written(true);
+        if has_a_medium_in_a_loose_mark(&raw) {
+            (raw, read) = written(false);
+        }
+        let read = with_places(&raw, &read);
+        (raw, read)
+    }
+
+    /// One or two blocks of words with the elements of [`REMOVED`] and [`KEPT`]
+    /// among them, as a pair: the body, and the same body with what takes the place
+    /// of each such element ([`words_read`]).
     ///
     /// A `center` gets no element that holds a block, and no `iframe`: N3 gives
     /// the text in front of a mark with a block in it, and of an `iframe`, a
     /// paragraph of its own, also where N7 removes the block or the `iframe`
-    /// (data-migration.md §7.4), and so parts the words by itself.
+    /// (data-migration.md §7.4), and so parts the words by itself. A body gets none
+    /// of [`KEPT`] where one of them would stand in a mark of loose text, and so move
+    /// into a word ([`has_a_medium_in_a_loose_mark`]). V5 (c) has a property of its
+    /// own for such a body (`import_mysql::body_checks`).
     ///
     /// - `with_a_text`: whether [`REMOVED_WITH_A_TEXT`] is among them too.
     /// - `white_space`: whether white space stands beside them.
@@ -529,6 +645,7 @@ pub(super) mod tests {
             ("<table><tr><td>", "</td></tr></table>"),
             ("<table><caption>", "</caption><tr><td>q</td></tr></table>"),
             ("<div>", "</div>"),
+            ("<pre>", "</pre>"),
             ("<center>", "</center>"),
             ("", ""),
         ];
@@ -541,31 +658,89 @@ pub(super) mod tests {
         if with_a_text {
             removed.extend(REMOVED_WITH_A_TEXT);
         }
-        let piece = prop_oneof![prop::sample::select(around), prop::sample::select(removed)];
+        let kept: Vec<_> = same(KEPT);
+        let piece = prop_oneof![
+            3 => prop::sample::select(around),
+            2 => prop::sample::select(removed),
+            1 => prop::sample::select(kept),
+        ];
         let line = prop::collection::vec(piece, 0..10);
-        prop::collection::vec((prop::sample::select(PLACES), line), 1..3).prop_map(|blocks| {
-            let (mut raw, mut read) = (String::new(), String::new());
-            for ((open, close), line) in blocks {
-                for body in [&mut raw, &mut read] {
-                    body.push_str(open);
-                }
-                let parts_a_centre = |piece: &str| {
-                    let parts = ["<p>", "<div>", "<li>", "<h2>", "<iframe"];
-                    parts.iter().any(|part| piece.contains(part))
-                };
-                for (piece, left) in line {
-                    if open == "<center>" && parts_a_centre(piece) {
-                        continue;
-                    }
-                    raw.push_str(piece);
-                    read.push_str(left);
-                }
-                for body in [&mut raw, &mut read] {
-                    body.push_str(close);
-                }
-            }
-            (raw, read)
-        })
+        prop::collection::vec((prop::sample::select(PLACES), line), 1..3)
+            .prop_map(|blocks| bodies_of(&blocks))
+    }
+
+    /// The first bodies have a medium in a mark of loose text, most of them behind a
+    /// paragraph that the parser ended at a block in it. The generator leaves the
+    /// media out there, and nowhere else. It reads the place of each from the body
+    /// that the import gets.
+    #[test]
+    fn the_generator_knows_where_each_kept_medium_goes() {
+        const PARAGRAPH: (&str, &str) = ("<p>", "</p>");
+        const ITEM: (&str, &str) = ("<ul><li>", "</li></ul>");
+        let image = (KEPT[0], KEPT[0]);
+        let same = |piece| (piece, piece);
+        let (a, bold, link) = (same("a"), same("<b>"), same(r#"<a href="/x">"#));
+        let refused = r#"<a href="/x"><img src="https://example.org/a.jpg"></a>"#;
+        let ended = ("<xml><p></p></xml>", " ");
+        let list = (
+            r#"<list><p><img src="data:image/gif;base64,R0lGODlhAQABAAAAAA=="></p></list>"#,
+            " ",
+        );
+        for (blocks, raw) in [
+            (
+                vec![(PARAGRAPH, vec![ended, a, bold, a, image])],
+                "<p><xml><p></p></xml>a<b>a</p>",
+            ),
+            (
+                vec![(PARAGRAPH, vec![ended, a, link, image, same(".")])],
+                "<p><xml><p></p></xml>a<a href=\"/x\">.</p>",
+            ),
+            (
+                vec![(PARAGRAPH, vec![list, a, bold, a, image])],
+                "<p><list><p><img src=\"data:image/gif;base64,R0lGODlhAQABAAAAAA==\"></p></list>\
+                 a<b>a</p>",
+            ),
+            // The mark stays open behind the end tag of its paragraph.
+            (
+                vec![
+                    (PARAGRAPH, vec![ended, a, bold, a]),
+                    (PARAGRAPH, vec![image]),
+                ],
+                "<p><xml><p></p></xml>a<b>a</p><p></p>",
+            ),
+            (vec![(("", ""), vec![a, bold, a, image])], "a<b>a"),
+        ] {
+            let (found, read) = bodies_of(&blocks);
+            assert_eq!(found, raw);
+            assert!(!read.contains(PICTURE), "{read}");
+        }
+        for (blocks, read) in [
+            (
+                vec![(PARAGRAPH, vec![ended, a, image, a])],
+                "<p> a a</p>".to_owned(),
+            ),
+            (
+                vec![(PARAGRAPH, vec![a, bold, a, image])],
+                format!("<p>a<b>a{PICTURE}</p>"),
+            ),
+            (
+                vec![(ITEM, vec![ended, a, bold, a, image])],
+                format!("<ul><li> a<b>a{PICTURE}</li></ul>"),
+            ),
+            (vec![(("", ""), vec![a, image, a])], "a a".to_owned()),
+            // The second link ends the first, so none reaches into the `center`.
+            (
+                vec![
+                    (PARAGRAPH, vec![link, (refused, PICTURE)]),
+                    (("<center>", "</center>"), vec![a, image, a]),
+                ],
+                format!("<p><a href=\"/x\">{PICTURE}</p><center>a a</center>"),
+            ),
+        ] {
+            let (raw, found) = bodies_of(&blocks);
+            assert!(raw.contains(KEPT[0]), "{raw}");
+            assert_eq!(found, read, "{raw}");
+        }
     }
 
     #[test]
